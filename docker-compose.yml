@@ -54,7 +54,10 @@ services:
       HTTPS_ENABLED: ${HTTPS_ENABLED:-false}
       HTTPS_IP: ${HTTPS_IP:-144.31.194.150}
     depends_on:
-      - backend
+      backend:
+        condition: service_started
+        # Nginx resolves the backend address when it starts.
+        restart: true
     restart: unless-stopped
 
   certbot:

@@ -67,6 +67,38 @@ IP-сертификат действует около 6 дней. Контейн
 docker compose up -d --build
 ```
 
+## Автодеплой из GitHub
+
+[Deploy Everest](../.github/workflows/deploy.yml) запускается после пуша в `main`. Его можно запустить вручную через **Actions → Deploy Everest → Run workflow**, выбрав `main`. Workflow обновляет существующий клон на сервере, собирает контейнеры и проверяет главную страницу и `/api/auth/config` по публичному адресу. Compose использует серверный `.env` и существующие Docker-тома. При пересоздании контейнеров возможен краткий перерыв.
+
+Если Everest уже запущен через Docker Compose, узнай его рабочий каталог на VPS по метке запущенного контейнера. Используй этот путь в `DEPLOY_PATH`.
+
+```bash
+docker inspect ege-checker-frontend-1 \
+  --format '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}'
+```
+
+1. В этом каталоге нужен чистый Git-клон на ветке `main` с `origin`, указывающим на этот репозиторий. Проверь под пользователем деплоя, что работают `git ls-remote origin refs/heads/main` и `docker compose ps`. Для закрытого репозитория можно дать серверу отдельный [GitHub deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys) с доступом на чтение.
+2. Создай отдельный ключ для подключения GitHub Actions к серверу командой `ssh-keygen -t ed25519 -N '' -f ~/.ssh/everest-actions`. Добавь содержимое `everest-actions.pub` в `~/.ssh/authorized_keys` пользователя деплоя. Приватный ключ нужен для `DEPLOY_SSH_KEY`.
+3. В репозитории GitHub открой **Settings → Secrets and variables → Actions** и добавь значения из таблиц.
+
+| Variables | Значение |
+| --- | --- |
+| `DEPLOY_HOST` | SSH-адрес сервера, например `144.31.194.150` |
+| `DEPLOY_USER` | Пользователь SSH, который запускает Docker Compose |
+| `DEPLOY_PATH` | Абсолютный путь к существующему клону, например `/opt/everest` |
+| `DEPLOY_PORT` | SSH-порт, по умолчанию `22` |
+| `DEPLOY_URL` | Публичный адрес сайта, если он отличается от `https://<DEPLOY_HOST>` |
+
+| Secrets | Значение |
+| --- | --- |
+| `DEPLOY_SSH_KEY` | Полное содержимое приватного файла `everest-actions` |
+| `DEPLOY_KNOWN_HOSTS` | Строка формата `144.31.194.150 ssh-ed25519 AAAA…` с публичным SSH-ключом хоста из `/etc/ssh/ssh_host_ed25519_key.pub`, взятым с сервера через доверенное подключение. Для нестандартного порта первый столбец имеет вид `[144.31.194.150]:2222`. |
+
+После добавления настроек отправь workflow в `main` и проверь первый запуск во вкладке **Actions**. Если требуется вернуть предыдущую версию приложения, сделай `git revert` проблемного коммита и отправь результат в `main`.
+
+## Проверка сертификата
+
 Проверка процесса продления через тестовый сервер Let's Encrypt
 (рабочий сертификат не заменяется):
 

@@ -1,0 +1,82 @@
+name: Deploy Everest
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: everest-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+    steps:
+      - name: Update Docker Compose on the server
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Set DEPLOY_HOST in Actions variables}"
+          : "${DEPLOY_USER:?Set DEPLOY_USER in Actions variables}"
+          : "${DEPLOY_PATH:?Set DEPLOY_PATH in Actions variables}"
+          : "${DEPLOY_SSH_KEY:?Set DEPLOY_SSH_KEY in Actions secrets}"
+          : "${DEPLOY_KNOWN_HOSTS:?Set DEPLOY_KNOWN_HOSTS in Actions secrets}"
+
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          printf -v remote_command 'bash -s -- %q' "$DEPLOY_PATH"
+
+          ssh -T -i "$ssh_dir/key" -p "$DEPLOY_PORT" -l "$DEPLOY_USER" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=15 \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+            -- "$DEPLOY_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          cd -- "$1"
+
+          if [[ ! -r .env ]]; then
+            echo 'The server checkout needs a readable .env file.' >&2
+            exit 1
+          fi
+          if [[ $(git branch --show-current) != main || -n $(git status --porcelain) ]]; then
+            echo 'The server checkout must be clean and on main.' >&2
+            exit 1
+          fi
+
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin refs/heads/main
+          if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            echo 'The server checkout has commits outside origin/main.' >&2
+            exit 1
+          fi
+          git merge --ff-only FETCH_HEAD
+          git log -1 --oneline
+          docker compose up --build --wait --wait-timeout 180
+          REMOTE
+
+      - name: Verify the public site and API
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+        run: |
+          set -euo pipefail
+          url=${DEPLOY_URL:-https://$DEPLOY_HOST}
+          url=${url%/}
+          curl_options=(--fail --silent --show-error --location --retry 12
+                        --retry-all-errors --retry-delay 5 --connect-timeout 5 --max-time 10)
+          curl "${curl_options[@]}" --output /dev/null --url "$url/"
+          curl "${curl_options[@]}" --url "$url/api/auth/config" |
+            jq -e '(.email_confirm | type) == "boolean"' > /dev/null
