@@ -53,6 +53,15 @@ jobs:
           set -euo pipefail
           cd -- "$1"
 
+          if compose_help=$(docker compose up --help 2>/dev/null) && [[ $compose_help == *--wait-timeout* ]]; then
+            compose=(docker compose)
+          elif compose_help=$(docker-compose up --help 2>/dev/null) && [[ $compose_help == *--wait-timeout* ]]; then
+            compose=(docker-compose)
+          else
+            echo 'Install or update Docker Compose on the server. The Compose command must support up --wait-timeout.' >&2
+            exit 1
+          fi
+
           if [[ ! -r .env ]]; then
             echo 'The server checkout needs a readable .env file.' >&2
             exit 1
@@ -69,7 +78,7 @@ jobs:
           fi
           git merge --ff-only FETCH_HEAD
           git log -1 --oneline
-          docker compose up --build --wait --wait-timeout 180
+          "${compose[@]}" up --build --wait --wait-timeout 180
           REMOTE
 
       - name: Verify the public site and API

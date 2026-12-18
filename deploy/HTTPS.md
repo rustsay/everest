@@ -82,6 +82,8 @@ docker inspect ege-checker-frontend-1 \
 2. Создай отдельный ключ для подключения GitHub Actions к серверу командой `ssh-keygen -t ed25519 -N '' -f ~/.ssh/everest-actions`. Добавь содержимое `everest-actions.pub` в `~/.ssh/authorized_keys` пользователя деплоя. Приватный ключ нужен для `DEPLOY_SSH_KEY`.
 3. В репозитории GitHub открой **Settings → Secrets and variables → Actions** и добавь значения из таблиц.
 
+Workflow ищет `docker compose`, а затем `docker-compose`. Нужна версия с поддержкой `up --wait-timeout`. Если `docker compose version` выводит справку Docker и `docker-compose` отсутствует или устарел, установи [плагин Docker Compose](https://docs.docker.com/compose/install/linux/) для пользователя деплоя.
+
 | Variables | Значение |
 | --- | --- |
 | `DEPLOY_HOST` | SSH-адрес сервера, например `144.31.194.150` |
