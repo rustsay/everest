@@ -23,7 +23,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   const bot = teacher ? BOT_T : BOT_S
   // on the phone the side menu is hidden: everything that is not in the bottom bar opens from «Ещё»
   const more = nav.filter(([v]) => !bot.some(([b]) => b === v))
-  const cur = view.v === 'session' || view.v === 'trajectory' ? 'check' : view.v === 'variant' ? (teacher ? 'variants' : 'practice') : view.v
+  const cur = view.v === 'personal-work' ? 'teacher' : view.v === 'session' || view.v === 'trajectory' ? 'check' : view.v === 'variant' ? (teacher ? 'variants' : 'practice') : view.v
   const inMore = more.some(([v]) => v === cur)
   const [pop, setPop] = useState<NotificationItem[] | null>(null)
   const [notesBusy, setNotesBusy] = useState(false)
@@ -129,7 +129,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         <Orn style={{ margin: '-8px 0 -6px' }} />
         <nav className="nav" aria-label="Разделы">
           {nav.map(([v, l, i]) => (
-            <button key={v} data-v={v} onClick={() => go(v)} aria-current={view.v === v || (v === 'check' && view.v === 'session') || (v === 'practice' && view.v === 'variant') || (v === 'variants' && view.v === 'variant') ? 'page' : undefined}><Icon n={i} />{l}</button>
+            <button key={v} data-v={v} onClick={() => go(v)} aria-current={cur === v ? 'page' : undefined}><Icon n={i} />{l}</button>
           ))}
         </nav>
         <div className="side-foot">
@@ -169,7 +169,7 @@ export default function Shell({ children }: { children: ReactNode }) {
 
       <nav className="bottom" aria-label="Разделы">
         {bot.map(([v, l, i]) => (
-          <button key={v} data-v={v} onClick={() => go(v)} aria-current={view.v === v || (v === 'practice' && view.v === 'variant') || (v === 'variants' && view.v === 'variant') || (v === 'check' && view.v === 'session') ? 'page' : undefined}><Icon n={i} s={22} />{l}</button>
+          <button key={v} data-v={v} onClick={() => go(v)} aria-current={cur === v ? 'page' : undefined}><Icon n={i} s={22} />{l}</button>
         ))}
         <button data-v="more" onClick={() => app.openModal('Все разделы', <MoreMenu items={more} />)} aria-current={inMore ? 'page' : undefined} aria-label="Ещё разделы"><Icon n="more" s={22} />Ещё</button>
       </nav>
@@ -198,7 +198,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      <button className="mascot-fab" onClick={mascot} aria-label="Звёздочка: подсказка"><StarBot size={76} talk={app.talking} spin={spin} /></button>
+      {view.v !== 'personal-work' && <button className="mascot-fab" onClick={mascot} aria-label="Звёздочка: подсказка"><StarBot size={76} talk={app.talking} spin={spin} /></button>}
       {app.speech && (
         <div className="bubble" role="status" key={app.speech.id}>
           <div className="bubble-h"><b>Звёздочка</b>

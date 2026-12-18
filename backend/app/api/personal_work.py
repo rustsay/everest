@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import defaultdict
 import hashlib
 import io
 import json
@@ -14,15 +15,16 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.api.teacher import _own_class, require_teacher
 from app.auth.deps import get_current_user
 from app.db import crud_learning as crud
 from app.db.database import get_db
 from app.db.models import ClassGroup, ClassMember, Diagnostic, LearnerState, PersonalWorkBatch as Batch, PersonalWorkItem as Item, User
-from app.learning import engine, problems, service
+from app.learning import engine, personal_recommend as rec, problems, service
 from app.learning.content import EXAMS
-from app.learning.personal_work import catalog, propose, public
+from app.learning.personal_work import catalog, public
 
 router = APIRouter(tags=["personal-work"])
 MAX_POINTS = {t["n"]: int(t.get("max") or 1) for t in EXAMS["prof"]["tasks"]}
@@ -44,47 +46,66 @@ class Grade(BaseModel):
     score: int = Field(ge=0, le=10)
 
 
-@router.get("/teacher/personal-work/{class_id}/preview")
-async def preview(class_id: int, teacher: User = Depends(require_teacher), db: AsyncSession = Depends(get_db)):
+async def _prepare(class_id, teacher, db, only_student=None):
+    """Bound history to five finished diagnostics and 24 actually scored homework items per student."""
     cg = await _own_class(db, teacher, class_id)
     members = await crud.class_students(db, cg.id)
     pupils = [s for s in members if s.role == "student" and service.key_for(s) == "prof"]
+    other = len(members) - len(pupils)
+    if only_student is not None:
+        pupils = [s for s in pupils if s.id == only_student]
+        if not pupils:
+            raise HTTPException(404, "Ученик не найден в этой группе")
     ids = [s.id for s in pupils]
     bank = catalog(await problems.approved(db))
-    latest = select(func.max(Diagnostic.id)).where(Diagnostic.user_id.in_(ids), Diagnostic.exam_key == "prof",
-                                                    Diagnostic.finished.is_(True)).group_by(Diagnostic.user_id)
-    runs = {d.user_id: d for d in (await db.scalars(select(Diagnostic).where(Diagnostic.id.in_(latest)))).all()}
-    # A standard mock's second part has no subtype. The last typed diagnostic may
-    # supply a candidate *only* for the same number already flagged in this mock.
-    untyped_ids = [uid for uid, run in runs.items() if (run.answers or {}).get("_fmt") != "types"]
-    older = select(func.max(Diagnostic.id)).where(Diagnostic.user_id.in_(untyped_ids), Diagnostic.exam_key == "prof",
-        Diagnostic.finished.is_(True), Diagnostic.answers["_fmt"].as_string() == "types").group_by(Diagnostic.user_id)
-    typed = {d.user_id: d for d in (await db.scalars(select(Diagnostic).where(Diagnostic.id.in_(older)))).all()} if untyped_ids else {}
-    issued_refs: dict[int, set[str]] = {}
+    index = rec.index_bank(bank)
+    diagnostic_order = select(Diagnostic.id.label("id"), func.row_number().over(
+        partition_by=Diagnostic.user_id, order_by=Diagnostic.id.desc()).label("rank")).where(
+        Diagnostic.user_id.in_(ids), Diagnostic.exam_key == "prof", Diagnostic.finished.is_(True)).subquery()
+    runs = defaultdict(list)
+    for d in await db.scalars(select(Diagnostic).where(
+            Diagnostic.id.in_(select(diagnostic_order.c.id).where(diagnostic_order.c.rank <= 5))).order_by(Diagnostic.id.desc())):
+        runs[d.user_id].append(d)
+    hw_order = select(Item.id.label("id"), func.row_number().over(partition_by=Item.student_id,
+        order_by=(Item.submitted.desc(), Item.id.desc())).label("rank")).join(Batch, Batch.id == Item.batch_id).where(
+        Item.student_id.in_(ids), Batch.teacher_id == teacher.id, Batch.class_id == class_id,
+        Item.score.is_not(None), Item.submitted.is_not(None)).subquery()
+    graded = defaultdict(list)
+    for it in await db.scalars(select(Item).options(load_only(Item.id,Item.student_id,Item.problem,Item.score,Item.submitted)).where(
+            Item.id.in_(select(hw_order.c.id).where(hw_order.c.rank <= 24)))):
+        graded[it.student_id].append(it)
+    issued_refs = defaultdict(set)
     for uid, ref in await db.execute(select(Item.student_id, Item.ref).join(Batch, Batch.id == Item.batch_id)
                                      .where(Item.student_id.in_(ids), Batch.teacher_id == teacher.id)):
-        issued_refs.setdefault(uid, set()).add(ref)
+        issued_refs[uid].add(ref)
     states = {s.user_id: s.data or {} for s in (await db.scalars(select(LearnerState).where(LearnerState.user_id.in_(ids)))).all()}
-    rows = []
+    rows, options = [], {}
     for s in pupils:
-        d = runs.get(s.id)
-        draft = {"n": None, "reason": "Нет завершённой диагностики или пробника. Выберите вручную или пропустите.", "refs": []}
-        if d:
-            items = engine.items_of("prof", s.grade, d.variant, d.created_at.date(), d.answers)
-            seen = set(states.get(s.id, {}).get("tm") or {}) | issued_refs.get(s.id, set())
-            draft = propose(items, d.answers or {}, bank, seen)
-            prev = typed.get(s.id)
-            if prev and not draft["refs"] and (draft["n"] or 0) > 12:
-                date_seen = prev.created_at.date()
-                prior_items = engine.items_of("prof", s.grade, prev.variant, date_seen, prev.answers)
-                prior = propose([it for it in prior_items if it.get("n") == draft["n"]], prev.answers or {}, bank, seen)
-                if prior["refs"]:
-                    draft["refs"] = prior["refs"]
-                    draft["reason"] = (f"Последняя работа: №{draft['n']}, тип не указан. "
-                        f"Ориентир из диагностики {date_seen:%d.%m.%Y}: {prior['reason']} Сверьте тип перед выдачей.")
+        seen = set(states.get(s.id, {}).get("tm") or {}) | issued_refs[s.id]
+        history = runs[s.id]
+        d = history[0] if history else None
+        row, options[s.id] = rec.draft(history, s.grade, graded[s.id], seen, index)
         rows.append({"student_id": s.id, "name": s.name or f"Ученик {s.id}",
-                     "diagnostic_id": d.id if d else None, "diagnostic_date": d.created_at.date() if d else None, **draft})
-    return {"rows": rows, "bank": [public(p) for p in bank.values()], "other_exam": len(members) - len(pupils)}
+                     "diagnostic_id": d.id if d else None, "diagnostic_date": d.created_at.date() if d else None, **row})
+    result = {"rows": rows, "other_exam": other, "class_name": cg.name, "ai_available": rec.ai_available()}
+    if only_student is None:
+        result["bank"] = [public(p) for p in bank.values()]
+    return result, options
+
+
+@router.get("/teacher/personal-work/{class_id}/preview")
+async def preview(class_id: int, teacher: User = Depends(require_teacher), db: AsyncSession = Depends(get_db)):
+    # Page load is deterministic, read-only and makes zero provider calls.
+    result, _ = await _prepare(class_id, teacher, db)
+    return result
+
+
+@router.post("/teacher/personal-work/{class_id}/recommend/{student_id}")
+async def recommend(class_id: int, student_id: int, teacher: User = Depends(require_teacher), db: AsyncSession = Depends(get_db)):
+    result, options = await _prepare(class_id, teacher, db, student_id)
+    await db.rollback()  # release the read transaction while the external model works
+    row, notice = await rec.refine(result["rows"][0], options[student_id])
+    return {"row": row, "notice": notice}
 
 
 @router.post("/teacher/personal-work/{class_id}/issue")

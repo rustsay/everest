@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "google/gemma-4-26b-a4b-it"
     agent_strategy: str = "temperature"
+    personal_work_ai_enabled: bool = False  # opt-in: anonymous topic-level statistics, only on teacher request
     uploads_dir: str = "/app/uploads"
 
     agent_temperatures: list[float] = [0.3, 0.7, 1.0]

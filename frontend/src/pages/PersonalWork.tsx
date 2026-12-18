@@ -1,71 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
-import { gradeWork, issueWork, loadPhoto, myWork, previewWork, resultsWork, submitWork } from '../api/personalWork'
-import type { Draft, Preview, Problem, Work } from '../api/personalWork'
+import { useEffect, useState } from 'react'
+import { gradeWork, loadPhoto, myWork, resultsWork, submitWork } from '../api/personalWork'
+import type { Work } from '../api/personalWork'
 import ProblemText from '../components/ProblemText'
-import { changeSlot, initial, numbers, recipients, type Selection } from './personalSelection'
 import './personal-work.css'
 
 const message = (e: unknown) => e instanceof Error ? e.message : 'Не удалось загрузить данные'
 const dateLabel = (s: string) => s.split('-').reverse().join('.')
-const dateInput = (offset: number) => {
-  const d = new Date(); d.setDate(d.getDate() + offset)
-  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-')
-}
-function DraftEditor({ row, bank, pick, onChange }: { row: Draft; bank: Problem[]; pick: Selection; onChange: (p: Selection) => void }) {
-  function change(slot: number, n: number, ref: string) {
-    onChange(changeSlot(pick, slot, n, ref))
-  }
-  return <section className="pw-row">
-    <strong>{row.name}</strong> {row.diagnostic_date && <small className="muted">Работа от {dateLabel(row.diagnostic_date)}</small>}
-    <p>{row.reason}</p>{row.review && <p className="muted">Из проверки: {row.review}</p>}
-    <label><input type="checkbox" checked={pick.skip} onChange={e => onChange({ ...pick, skip: e.target.checked })} /> Пропустить ученика</label>
-    {!pick.skip && [0, 1].map(i => {
-      const n = pick.numbers[i], options = bank.filter(p => p.n === n), chosen = options.find(p => p.ref === pick.refs[i])
-      return <div key={i} className="pw-slot">
-        <label>Номер ЕГЭ · задача {i + 1}<select className="input" value={n} onChange={e => change(i, Number(e.target.value), '')}>
-          <option value="0">Выберите номер</option>{numbers.map(v => <option key={v} value={v}>№{v}</option>)}
-        </select></label>
-        <label>Условие · задача {i + 1}<select className="input" value={pick.refs[i]} disabled={!n} onChange={e => change(i, n, e.target.value)}>
-          <option value="">{n && !options.length ? 'В банке пока нет задач' : 'Не назначать'}</option>
-          {options.map(p => <option key={p.ref} value={p.ref} disabled={p.ref === pick.refs[1-i]}>{p.topic} · {p.q.slice(0, 88)} ({p.ref})</option>)}
-        </select></label>
-        {chosen && <details className="pw-span"><summary>Посмотреть условие · {chosen.src}</summary><ProblemText key={chosen.ref} q={chosen.q} img={chosen.img} typeset /></details>}
-      </div>
-    })}
-  </section>
-}
-
-function PreviewForm({ classId, issued }: { classId: number; issued: (count: number) => void }) {
-  const [data, setData] = useState<Preview>(), [picks, setPicks] = useState<Record<number, Selection>>({})
-  const [due, setDue] = useState(() => dateInput(7)), [error, setError] = useState(''), [busy, setBusy] = useState(false)
-  const [reload, setReload] = useState(0), [key] = useState(() => crypto.randomUUID())
-  const sending = useRef(false)
-  useEffect(() => {
-    let live = true
-    previewWork(classId).then(v => { if (live) { setPicks(Object.fromEntries(v.rows.map(r => [r.student_id, initial(r)]))); setData(v) } })
-      .catch(e => { if (live) setError(message(e)) })
-    return () => { live = false }
-  }, [classId, reload])
-  if (!data) return error ? <p role="alert">{error} <button className="btn btn-sm" onClick={() => {setError(''); setReload(v => v + 1)}}>Повторить</button></p> : <p>Готовлю черновик…</p>
-  const rows = recipients(data.rows, picks)
-  return <form onSubmit={async e => {
-    e.preventDefault(); if (sending.current || !rows.length) return
-    sending.current = true; setBusy(true); setError('')
-    try { issued((await issueWork(classId, key, due, rows)).students) } catch (e) {setError(message(e))} finally {sending.current = false; setBusy(false)}
-  }}>
-    <p>Черновик по последней завершённой диагностике или пробнику. Подбор идёт по типу задания. Чтобы учесть конкретную ошибку, сверьтесь с результатом проверки и при необходимости замените задачи. До подтверждения ученики ничего не увидят.</p>
-    {!!data.other_exam && <p className="muted">Не включены в профильный ЕГЭ: {data.other_exam}.</p>}
-    {!data.rows.length && <p>В группе пока нет учеников профильного ЕГЭ.</p>}
-    <fieldset disabled={busy} className="pw-fields">
-      {data.rows.map(r => <DraftEditor key={r.student_id} row={r} bank={data.bank} pick={picks[r.student_id]} onChange={v => setPicks(p => ({ ...p, [r.student_id]: v }))} />)}
-      {data.rows.length > 0 && <><label>Общий срок сдачи<input className="input" type="date" value={due} min={dateInput(0)} required onChange={e => setDue(e.target.value)} /></label>
-        <p>Получат работу: {rows.length} из {data.rows.length}. Пустые строки будут пропущены.</p>
-        <button className="btn btn-gold" disabled={!rows.length || busy}>{busy ? 'Выдаю…' : 'Подтвердить выдачу'}</button></>}
-    </fieldset>
-    {error && <p role="alert">{error}</p>}
-  </form>
-}
-
 function Photo({ id }: { id: number }) {
   const [open, setOpen] = useState(false), [url,setUrl] = useState(''), [error,setError] = useState('')
   useEffect(() => {
@@ -108,7 +48,7 @@ function Item({ w, teacher, update }: { w: Work; teacher: boolean; update: (w: W
     {error && <p role="alert">{error}</p>}
   </details>
 }
-function WorkList({ classId }: { classId?: number }) {
+export function WorkList({ classId }: { classId?: number }) {
   const [items,setItems] = useState<Work[]>(), [error,setError] = useState(''), [load,setLoad] = useState(0)
   useEffect(() => {
     let live = true; setError('')
@@ -126,12 +66,3 @@ function WorkList({ classId }: { classId?: number }) {
   </section>
 }
 export function MyPersonalWork() { return <WorkList /> }
-export function PersonalClassWork({classId,name}:{classId:number;name:string}) {
-  const [tab,setTab] = useState<'pick'|'results'>('pick'), [issued,setIssued] = useState<number>()
-  return <div><h3>{name}</h3>
-    <div className="pw-tabs"><button type="button" className={'btn btn-sm ' + (tab==='pick'?'btn-gold':'btn-line')} onClick={() => setTab('pick')}>Подбор заданий</button>
-    <button type="button" className={'btn btn-sm ' + (tab==='results'?'btn-gold':'btn-line')} onClick={() => setTab('results')}>Результаты выдачи</button></div>
-    {issued !== undefined && <p role="status">Работа выдана. Учеников с заданием: {issued}.</p>}
-    {tab==='pick' ? <PreviewForm classId={classId} issued={count => {setIssued(count);setTab('results')}} /> : <WorkList classId={classId} />}
-  </div>
-}

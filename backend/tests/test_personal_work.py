@@ -159,6 +159,47 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         result = await self.hit("GET", self.prefix + "/results", self.teacher)
         self.assertEqual({x["ref"]:x["score"] for x in result["items"]}, {short:1, long:0})
 
+    async def test_graded_work_in_this_class_can_seed_recommendations_without_diagnostic(self):
+        preview = await self.hit("GET", self.prefix + "/preview", self.teacher)
+        seed = next(p for p in preview["bank"] if p["n"] == 2)
+        row = {"student_id": self.c.id, "refs": [seed["ref"]]}
+        issue = {"request_key":str(uuid4()), "due":(date.today()+timedelta(days=2)).isoformat(), "rows":[row]}
+        await self.hit("POST", self.prefix+"/issue", self.teacher, json=issue)
+        mine = (await self.hit("GET", "/api/me/personal-work", self.c))["items"][0]
+        pre = (await self.hit("GET", self.prefix+"/preview",self.teacher))["rows"]
+        self.assertEqual(next(r for r in pre if r["student_id"] == self.c.id)["source"], "manual")
+        await self.hit("POST", f"/api/me/personal-work/items/{mine['id']}/submit", self.c, data={"answer":"999999"})
+        post = (await self.hit("GET", self.prefix+"/preview",self.teacher))["rows"]
+        draft = next(r for r in post if r["student_id"] == self.c.id)
+        self.assertEqual(draft["evidence"], {"diagnostics":0, "graded_homework":1, "weak_numbers":[2]})
+        self.assertEqual(draft["source"], "history")
+        self.assertTrue(draft["refs"])
+        self.assertNotIn(seed["ref"], draft["refs"])
+
+    async def test_student_specific_ai_is_explicit_scoped_and_never_issues(self):
+        from unittest.mock import AsyncMock, patch
+        with patch.object(api.rec, "ai_available", return_value=True), patch.object(api.rec, "model_call", new_callable=AsyncMock) as call:
+            pre = await self.hit("GET", self.prefix + "/preview", self.teacher)
+            self.assertEqual(pre["class_name"], "Synthetic class")
+            self.assertTrue(pre["ai_available"])
+            call.assert_not_awaited()
+            call.return_value = '{"picks":[1]}'
+            allowed = await self.hit("POST", self.prefix + f"/recommend/{self.b.id}", self.teacher)
+            self.assertEqual(allowed["row"]["source"], "ai")
+            self.assertEqual(allowed["row"]["evidence"]["diagnostics"], 2)
+            self.assertEqual(allowed["row"]["student_id"], self.b.id)
+            self.assertEqual(len(allowed["row"]["refs"]), 1)
+            call.assert_awaited_once()
+            empty = await self.hit("POST", self.prefix + f"/recommend/{self.c.id}", self.teacher)
+            self.assertEqual(empty["row"]["source"], "manual")
+            call.assert_awaited_once()
+            for user, path in [(self.a, self.prefix + f"/recommend/{self.a.id}"),
+                               (self.teacher, self.prefix + f"/recommend/{self.other.id}")]:
+                res = await self.client.post(path, headers={"Authorization":"Bearer " + create_token(user.id)})
+                self.assertIn(res.status_code, (403,404))
+            self.assertEqual((await self.hit("GET", "/api/me/personal-work", self.b))["items"], [])
+            call.assert_awaited_once()
+
     async def test_dont_revive_old_gap_after_latest_success(self):
         async with self.session() as db:
             db.add(Diagnostic(user_id=self.b.id, mode="mock", exam_key="prof", answers={"s19":"full"}, finished=True))

@@ -14,6 +14,7 @@ import Result from './pages/Result'
 import Session from './pages/Session'
 import Stars from './pages/Stars'
 import Teacher from './pages/Teacher'
+import PersonalStudio from './pages/PersonalStudio'
 import Tour from './pages/Tour'
 import TaskMap from './pages/TaskMap'
 import Bank from './pages/Bank'
@@ -167,6 +168,7 @@ function Main() {
     case 'session': page = view.id ? <Session sessionId={view.id} onBack={() => app.go({ v: 'check', id: 'p2' })} onChecked={app.reload} /> : <Check />; break
     case 'trajectory': page = view.id ? <TrajectoryPage sessionId={view.id} onBack={() => app.go({ v: 'session', id: view.id })} /> : <Check />; break
     case 'check': page = <Check />; break
+    case 'personal-work': page = teacher && /^\d+$/.test(view.id || '') ? <PersonalStudio classId={Number(view.id)} /> : teacher ? <Teacher /> : <Home />; break
     case 'teacher': page = teacher ? <Teacher /> : <Home />; break
     case 'materials': page = teacher ? <Materials /> : <Home />; break
     case 'tchat': page = teacher ? <Chat teacher /> : <Chat teacher={false} />; break

@@ -3,7 +3,6 @@ import { createAssignment, createClass, deleteAssignment, reviewTask, teacherOve
 import { useApp } from '../app/store'
 import type { StudentDetail, TeacherOverview } from '../types'
 import { Icon, fmtD, taskLabel } from '../design/ui'
-import { PersonalClassWork } from './PersonalWork'
 import { inviteLink } from '../invite'
 
 export default function Teacher() {
@@ -48,7 +47,7 @@ export default function Teacher() {
         <div className="card-h"><h2>{tutor ? 'Группы' : 'Классы'}</h2><span className="muted" style={{ fontSize: 13 }}>пригласите по ссылке или дайте код: ученик вводит его в профиле</span></div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           {o.classes.map((c) => <div key={c.id} className="item" style={{ cursor: 'default', flex: '1 1 260px', flexWrap: 'wrap' }}><span style={{ flex: 1 }}><span className="t-strong">{c.name}</span><span className="t-sub">{c.student_ids.length} учеников</span></span><span className="pill p-gold class-code">{c.code}</span>
-            <button className="btn btn-sm btn-line" onClick={() => app.openModal('Персональная домашняя работа', <PersonalClassWork classId={c.id} name={c.name} />, true)}>Раздать каждому своё</button>
+            <button className="btn btn-sm btn-line" onClick={() => app.go({ v: 'personal-work', id: String(c.id) })}><Icon n="map" s={16} />Раздать каждому своё</button>
             <button className="btn btn-sm btn-line" onClick={() => invite(c.name, c.code)}><Icon n="link" s={16} />Ссылка для учеников</button></div>)}
           <form onSubmit={newClass} style={{ display: 'flex', gap: 8, flex: '1 1 280px' }}>
             <input name="name" className="input" placeholder={tutor ? 'Название группы' : 'Например, 11 А'} maxLength={80} />

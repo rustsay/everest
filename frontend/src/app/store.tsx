@@ -5,12 +5,12 @@ import { hush, prepareSpeeches, reduceMotion, speak } from '../design/ui'
 import { STAR_SPEECH_VARIANTS } from '../utils/starSpeech'
 
 export type ViewName =
-  | 'home' | 'plan' | 'check' | 'session' | 'trajectory' | 'video' | 'chat' | 'awards' | 'teacher' | 'materials' | 'tchat' | 'task' | 'bank' | 'practice' | 'variants' | 'variant' | 'path' | 'paths' | 'diag' | 'report' | 'admin'
+  | 'home' | 'plan' | 'check' | 'session' | 'trajectory' | 'video' | 'chat' | 'awards' | 'teacher' | 'materials' | 'tchat' | 'task' | 'bank' | 'practice' | 'variants' | 'variant' | 'path' | 'paths' | 'diag' | 'report' | 'admin' | 'personal-work'
 export interface View { v: ViewName; id?: string }
 
 export function parseHash(h: string): View {
   const [v, id] = h.replace(/^#/, '').split('/')
-  const known: ViewName[] = ['home', 'plan', 'check', 'session', 'trajectory', 'video', 'chat', 'awards', 'teacher', 'materials', 'tchat', 'task', 'bank', 'practice', 'variants', 'variant', 'path', 'paths', 'diag', 'report', 'admin']
+  const known: ViewName[] = ['home', 'plan', 'check', 'session', 'trajectory', 'video', 'chat', 'awards', 'teacher', 'materials', 'tchat', 'task', 'bank', 'practice', 'variants', 'variant', 'path', 'paths', 'diag', 'report', 'admin', 'personal-work']
   return known.includes(v as ViewName) ? { v: v as ViewName, id: id ? decodeURIComponent(id) : undefined } : { v: 'home' }
 }
 export const viewHash = (v: View) => '#' + v.v + (v.id ? '/' + encodeURIComponent(v.id) : '')
