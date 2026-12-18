@@ -37,7 +37,11 @@ jobs:
           umask 077
           ssh_dir=$(mktemp -d)
           trap 'rm -rf -- "$ssh_dir"' EXIT
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$ssh_dir/key"
+          if ! ssh-keygen -y -P '' -f "$ssh_dir/key" > /dev/null 2>&1; then
+            echo '::error::DEPLOY_SSH_KEY must contain the complete private SSH key without a passphrase. Preserve the line breaks.'
+            exit 1
+          fi
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           printf -v remote_command 'bash -s -- %q' "$DEPLOY_PATH"
 
