@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
@@ -208,6 +208,37 @@ class Assignment(Base):
     due: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     done_by: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)  # student ids
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class PersonalWorkBatch(Base):
+    """One explicit teacher confirmation, idempotent on a client-generated request key."""
+    __tablename__ = "personal_work_batches"
+    __table_args__ = (UniqueConstraint("teacher_id", "request_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    teacher_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    class_id: Mapped[int] = mapped_column(ForeignKey("class_groups.id"), index=True)
+    request_key: Mapped[str] = mapped_column(String(36))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    due: Mapped[date] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class PersonalWorkItem(Base):
+    """Immutable issued problem and its own submission, independent from class homework."""
+    __tablename__ = "personal_work_items"
+    __table_args__ = (UniqueConstraint("batch_id", "student_id", "ref"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("personal_work_batches.id"), index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    ref: Mapped[str] = mapped_column(String(40))
+    problem: Mapped[dict] = mapped_column(JSONB)  # snapshot; never expose keys before grading
+    answer: Mapped[str | None] = mapped_column(Text)
+    photo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    has_photo: Mapped[bool] = mapped_column(Boolean, default=False)
+    score: Mapped[int | None] = mapped_column(Integer)
+    submitted: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class TeacherReview(Base):

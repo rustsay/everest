@@ -24,12 +24,12 @@ export async function workPhotoPreview(sid: string, id: string): Promise<string>
   return URL.createObjectURL(await r.blob())
 }
 
-function authHeader(): Record<string, string> {
+export function authHeader(): Record<string, string> {
   const token = localStorage.getItem('token')
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
-async function apiFetch(path: string, init: RequestInit = {}) {
+export async function apiFetch(path: string, init: RequestInit = {}) {
   const res = await fetch(`${BASE}${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...authHeader(), ...(init.headers ?? {}) },

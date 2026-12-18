@@ -13,6 +13,7 @@ from app.api.router import router
 from app.api.taskmaps import router as taskmaps_router
 from app.api.bank import router as bank_router
 from app.api.practice import router as practice_router
+from app.api.personal_work import router as personal_work_router
 from app.api.speech import router as speech_router
 from app.api.paths import router as paths_router
 from app.api.diag_work import router as diag_work_router
@@ -96,6 +97,7 @@ app.include_router(teacher_router, prefix="/api")
 app.include_router(taskmaps_router, prefix="/api")
 app.include_router(bank_router, prefix="/api")
 app.include_router(practice_router, prefix="/api")
+app.include_router(personal_work_router, prefix="/api")
 app.include_router(speech_router, prefix="/api")
 app.include_router(paths_router, prefix="/api")
 app.include_router(diag_work_router, prefix="/api")

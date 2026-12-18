@@ -3,6 +3,7 @@ import { assignmentDone, dailyAnswer, dailyHint, mapAnalysis, sendEvent, toggleP
 import { useApp } from '../app/store'
 import type { Dashboard, PlanBlock } from '../types'
 import { Icon, Md, Orn, STAR_D, StarBot, Typed, fmt1, fmtD, plural, prepareSpeech, reduceMotion, taskLabel } from '../design/ui'
+import { MyPersonalWork } from './PersonalWork'
 import { RouteNote, blockGo } from './Plan'
 
 const hello = () => { const h = new Date().getHours(); return h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер' }
@@ -37,6 +38,7 @@ export default function Home() {
         </div>
         <Orn />
       </section>
+      {me.role === 'student' && <MyPersonalWork />}
       <Deadline d={d} />
       <div className="home-overview">
         <div className="home-column">
