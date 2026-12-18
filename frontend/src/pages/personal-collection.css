@@ -1,0 +1,13 @@
+.studio .studio-add-task{margin-top:14px}
+.studio .studio-shared{display:grid;gap:14px;max-width:860px}
+.studio .studio-shared>h2,.studio .studio-shared>p{margin:0}
+.studio .studio-shared>.studio-button,.studio .studio-shared>.studio-link{justify-self:start}
+.studio .studio-shared-recipients{display:grid;gap:5px;border-inline-start:3px solid var(--green,#559482);padding:4px 12px}
+.studio .studio-shared-recipients>span,.studio .studio-shared-recipients details{font-size:.875rem}
+.studio .studio-shared-recipients summary{cursor:pointer;width:fit-content}
+.studio .studio-shared-recipients ul{margin:.5rem 0;padding-inline-start:1.3rem}
+.studio .studio-tabs{flex-wrap:wrap}
+.studio .studio-group-cards,.studio .studio-group-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.studio .studio-group-cards{margin-top:16px}
+.studio .studio-group-bar{margin:4px 0 16px}
+.studio .studio-group-bar span{display:inline-flex;align-items:center;gap:6px;font-weight:600}

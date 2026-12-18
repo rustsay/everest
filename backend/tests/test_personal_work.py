@@ -176,6 +176,33 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(draft["refs"])
         self.assertNotIn(seed["ref"], draft["refs"])
 
+    async def test_long_personal_lists_and_one_exact_task_for_the_whole_profile_class(self):
+        preview = await self.hit("GET", self.prefix + "/preview", self.teacher)
+        refs = [p["ref"] for p in preview["bank"][:31]]
+        due = (date.today() + timedelta(days=5)).isoformat()
+        issue = {"request_key":str(uuid4()), "due":due, "rows":[{"student_id":self.a.id,"refs":refs[:30]}]}
+        await self.hit("POST", self.prefix+"/issue", self.teacher, json=issue)
+        mine = (await self.hit("GET", "/api/me/personal-work", self.a))["items"]
+        self.assertEqual([x["ref"] for x in mine],refs[:30])
+        hdr={"Authorization":"Bearer "+create_token(self.teacher.id)}
+        too_many={**issue,"request_key":str(uuid4()),"rows":[{"student_id":self.a.id,"refs":refs}]}
+        self.assertEqual((await self.client.post(self.prefix+"/issue",headers=hdr,json=too_many)).status_code,422)
+        group={"request_key":str(uuid4()),"due":due,"whole_class":True,
+               "rows":[{"student_id":s.id,"refs":[refs[-1]]} for s in (self.a,self.b,self.c)]}
+        for rows,code in [(group["rows"][:-1],409),
+                          ([*group["rows"][:-1],{"student_id":self.c.id,"refs":[refs[1]]}],422),
+                          (group["rows"]+[{"student_id":self.other.id,"refs":[refs[-1]]}],422)]:
+            resp=await self.client.post(self.prefix+"/issue",headers=hdr,json={**group,"rows":rows})
+            self.assertEqual(resp.status_code,code,resp.text)
+        self.assertFalse((await self.hit("GET","/api/me/personal-work",self.c))["items"])
+        issued=await self.hit("POST",self.prefix+"/issue",self.teacher,json=group)
+        self.assertEqual(issued["students"],3)
+        self.assertEqual(await self.hit("POST",self.prefix+"/issue",self.teacher,json=group),issued)
+        for pupil in (self.a,self.b,self.c):
+            tasks=(await self.hit("GET","/api/me/personal-work",pupil))["items"]
+            self.assertEqual([x["ref"] for x in tasks if x["batch_id"]==issued["id"]],[refs[-1]])
+        self.assertFalse((await self.hit("GET","/api/me/personal-work",self.other))["items"])
+
     async def test_student_specific_ai_is_explicit_scoped_and_never_issues(self):
         from unittest.mock import AsyncMock, patch
         with patch.object(api.rec, "ai_available", return_value=True), patch.object(api.rec, "model_call", new_callable=AsyncMock) as call:

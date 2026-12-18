@@ -9,22 +9,29 @@ const exports = {}
 new Function('exports', compiled)(exports)
 const { initial, changeSlot, recipients, numbers } = exports
 
-test('manual selection covers each profile number; number changes clear only that slot', () => {
-  assert.deepEqual(numbers, Array.from({length:19}, (_,i) => i+1))
-  const original = initial({student_id:1, n:13, refs:['exA','exB']})
-  for (const n of numbers) {
-    const pick = changeSlot(original, 0, n)
-    assert.deepEqual(pick.numbers, [n,13])
-    assert.deepEqual(pick.refs, ['', 'exB'])
-    assert.deepEqual(changeSlot(pick, 0, n, 'manual').refs, ['manual','exB'])
-  }
-  assert.deepEqual(original.refs, ['exA','exB'])
+const { MAX_TASKS, removeSlot, everyone }=exports
+test('more than two tasks across all nineteen numbers; add, replace, remove and deduplicate', () => {
+  assert.deepEqual(numbers,Array.from({length:19},(_,i)=>i+1))
+  const original=initial({student_id:1,n:1,refs:['ex0']})
+  let pick=original
+  for(let i=1;i<MAX_TASKS;i++) pick=changeSlot(pick,i,(i%19)+1,'ex'+i)
+  assert.equal(pick.refs.length,30)
+  assert.deepEqual(original.refs,['ex0'])
+  assert.equal(changeSlot(pick,MAX_TASKS,1,'extra'),pick)
+  assert.equal(changeSlot(pick,5,1,'ex0'),pick)
+  pick=changeSlot(pick,5,19,'replacement')
+  assert.deepEqual([pick.refs[5],pick.numbers[5]],['replacement',19])
+  pick=removeSlot(pick,4)
+  assert.deepEqual([pick.refs[4],pick.numbers[4]],['replacement',19])
 })
-test('blank and skipped pupils receive nothing, others keep only exact confirmed refs', () => {
-  const rows = [{student_id:1,n:1,refs:['p1','p2']}, {student_id:2,n:null,refs:[]}, {student_id:3,n:19,refs:['p3']}]
-  const picks = Object.fromEntries(rows.map(r => [r.student_id,initial(r)]))
-  assert.deepEqual(recipients(rows,picks), [{student_id:1,refs:['p1','p2']},{student_id:3,refs:['p3']}])
-  picks[1].skip = true
-  picks[2] = changeSlot(picks[2], 1, 12, 'manual12')
-  assert.deepEqual(recipients(rows,picks), [{student_id:2,refs:['manual12']},{student_id:3,refs:['p3']}])
+test('unassessed and skipped individual drafts stay independent from whole-group issue', () => {
+  const rows=[{student_id:1,n:1,refs:['a','b']},{student_id:2,n:null,refs:[]},{student_id:3,n:19,refs:['c']}]
+  const picks=Object.fromEntries(rows.map(r=>[r.student_id,initial(r)]))
+  picks[1].skip=true
+  picks[2]=changeSlot(picks[2],0,12,'manual12')
+  const before=recipients(rows,picks)
+  assert.deepEqual(before,[{student_id:2,refs:['manual12']},{student_id:3,refs:['c']}])
+  assert.deepEqual(everyone(rows,'z'),rows.map(r=>({student_id:r.student_id,refs:['z']})))
+  assert.deepEqual(everyone(rows,''),[])
+  assert.deepEqual(recipients(rows,picks),before)
 })

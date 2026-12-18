@@ -16,8 +16,8 @@ export function ProblemCard({p, children, open=false}:{p:Problem; children?:Reac
   </article>
 }
 
-type Props={bank:Problem[];name:string;slot:number;start:number;chosen:string[];onSelect:(p:Problem)=>void;onClose:()=>void}
-export default function PersonalBank({bank,name,slot,start,chosen,onSelect,onClose}:Props) {
+type Props={bank:Problem[];name:string;shared?:boolean;slot:number;start:number;chosen:string[];onSelect:(p:Problem)=>void;onClose:()=>void}
+export default function PersonalBank({bank,name,shared=false,slot,start,chosen,onSelect,onClose}:Props) {
   const [n,setN]=useState(start), [query,setQuery]=useState(''), [limit,setLimit]=useState(8)
   const filtered=useMemo(()=>{
     const clean=(v:string)=>v.toLocaleLowerCase('ru').replace(/ё/g,'е')
@@ -25,15 +25,15 @@ export default function PersonalBank({bank,name,slot,start,chosen,onSelect,onClo
     return bank.filter(p=>(!n || n===p.n) && words.every(w=>clean([p.topic,p.q,p.ref,p.src].join(' ')).includes(w)))
   },[bank,n,query])
   return <section className="studio-block studio-catalog">
-    <button className="studio-link" onClick={onClose}><Icon n="prev" s={16}/>К подборке ученика</button>
+    <button className="studio-link" onClick={onClose}><Icon n="prev" s={16}/>{shared?'К общей задаче':'К подборке ученика'}</button>
     <div className="studio-kicker">Библиотека условий</div>
     <h2>Банк заданий</h2>
-    <p className="studio-sub">{name} · Выбор задачи {slot+1} из 2</p>
+    <p className="studio-sub">{name} · {shared?'Выбор задания для всей группы':'Задание '+(slot+1)}</p>
     <label className="studio-search"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input aria-label="Поиск по банку" type="search" value={query} placeholder="Тема, фрагмент условия или код" onChange={e=>{setQuery(e.target.value); setLimit(8)}}/></label>
     <div className="studio-numfilters" aria-label="Фильтр по номеру ЕГЭ">{[0,...numbers].map(k=><button key={k} aria-label={k?'Номер '+k:'Все номера'} aria-pressed={n===k} onClick={()=>{setN(k);setLimit(8)}}>{k||'Все'}</button>)}</div>
     <div className="studio-catalog-meta" role="status">Найдено: {filtered.length} <span>Показано: {Math.min(limit,filtered.length)}</span></div>
     <div className="studio-grid">{filtered.slice(0,limit).map(p=>{
-      const current=p.ref===chosen[slot], occupied=p.ref===chosen[1-slot]
+      const current=p.ref===chosen[slot], occupied=chosen.some((ref,i)=>i!==slot && ref===p.ref)
       return <ProblemCard key={p.ref} p={p}><button className="studio-button small" disabled={occupied} onClick={()=>onSelect(p)}><Icon n={current?'ok':'plus'} s={15}/>{occupied?'Уже в подборке':current?'Оставить':'Выбрать'}</button></ProblemCard>
     })}</div>
     {!filtered.length && <div className="studio-empty"><Icon n="book" s={26}/><b>Ничего не найдено</b><span>Попробуйте другой номер или уберите часть запроса.</span><button className="studio-link" onClick={()=>{setQuery('');setN(0);setLimit(8)}}>Сбросить фильтры</button></div>}

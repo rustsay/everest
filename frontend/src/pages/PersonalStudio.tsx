@@ -1,3 +1,4 @@
+import { localDate, uuid } from './workForm'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../app/store'
 import { issueWork, previewWork, recommendWork } from '../api/personalWork'
@@ -5,26 +6,21 @@ import type { Draft, Preview, Problem } from '../api/personalWork'
 import { Icon, plural } from '../design/ui'
 import PersonalBank, { ProblemCard } from './PersonalBank'
 import { WorkList } from './PersonalWork'
-import StudioMountain from './StudioMountain'
-import { changeSlot, initial, recipients, type Selection } from './personalSelection'
+import { changeSlot, initial, MAX_TASKS, recipients, removeSlot, type Selection } from './personalSelection'
 import './personal-studio.css'
+import './personal-collection.css'
+import SharedWork from './SharedWork'
 
 const err=(e:unknown)=>e instanceof Error?e.message:'Не удалось загрузить данные'
-function localDate(add:number){const d=new Date();d.setDate(d.getDate()+add);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
 function dateLabel(s:string){return s.split('-').reverse().join('.')}
 const initials=(s:string)=>s.trim().split(/\s+/).slice(0,2).map(p=>p[0]).join('').toLocaleUpperCase('ru')
 const num=(n:number,one:string,two:string,many:string)=>n+' '+plural(n,one,two,many)
-function uuid(){
-  if(crypto.randomUUID) return crypto.randomUUID()
-  const b=crypto.getRandomValues(new Uint8Array(16)); b[6]=(b[6]&15)|64; b[8]=(b[8]&63)|128
-  const h=Array.from(b,v=>v.toString(16).padStart(2,'0')).join('');return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-')
-}
 function pickFrom(r:Draft,index:Map<string,Problem>){const s=initial(r);return {...s,numbers:s.refs.map(ref=>index.get(ref)?.n||r.n||0)}}
 type Proposal={row:Draft;notice:string}
 export default function PersonalStudio({classId}:{classId:number}){
   const app=useApp()
   const [data,setData]=useState<Preview>(), [picks,setPicks]=useState<Record<number,Selection>>({})
-  const [active,setActive]=useState(0),[tab,setTab]=useState<'edit'|'results'>('edit'),[mode,setMode]=useState<'edit'|'bank'|'confirm'>('edit'),[slot,setSlot]=useState(0)
+  const [active,setActive]=useState(0),[tab,setTab]=useState<'edit'|'shared'|'results'>('edit'),[mode,setMode]=useState<'edit'|'bank'|'confirm'>('edit'),[slot,setSlot]=useState(0)
   const [due,setDue]=useState(()=>localDate(7)),[error,setError]=useState(''),[load,setLoad]=useState(0),[busy,setBusy]=useState(false),[issued,setIssued]=useState<number>()
   const [aiBusy,setAiBusy]=useState<number>(),[proposals,setProposals]=useState<Record<number,Proposal>>({})
   const [batch,setBatch]=useState<{done:number;total:number;fails:number}>(), [batchCheck,setBatchCheck]=useState(false)
@@ -74,20 +70,28 @@ export default function PersonalStudio({classId}:{classId:number}){
     try{const r=await issueWork(classId,req.current.key,due,rows);setIssued(r.students);setMode('edit');setTab('results');setData(undefined);setPicks({});setChanged({});setProposals({});setBatch(undefined);setBatchCheck(false);req.current={sig:'',key:''};setLoad(v=>v+1);window.scrollTo({top:0,behavior:'instant'})}
     catch(e){setError(err(e))}finally{guard.current=false;setBusy(false)}
   }
+  function applyProposal(){
+    if(!proposal||!row||!pick)return
+    const kept=pick.refs.filter(ref=>!row.refs.includes(ref))
+    const refs=[...new Set([...proposal.row.refs,...kept])]
+    if(refs.length>MAX_TASKS){setError(`В подборке будет больше ${MAX_TASKS} заданий. Сначала уберите ненужные.`);return}
+    const next=pickFrom({...proposal.row,refs},index)
+    setData(d=>d&&({...d,rows:d.rows.map(x=>x.student_id===active?proposal.row:x)}))
+    setPicks(v=>({...v,[active]:next}));setChanged(v=>({...v,[active]:kept.length>0}))
+    setProposals(v=>{const out={...v};delete out[active];return out});setError('')
+  }
   const bankButton=(i:number,chosen?:Problem)=><button className="studio-button ghost small" onClick={()=>openBank(i)}><Icon n={chosen?'restart':'book'} s={15}/>{chosen?'Заменить':'Открыть банк'}</button>
   return <div className="studio">
     <nav className="studio-crumb" aria-label="Хлебные крошки"><button onClick={()=>app.go('teacher')}><Icon n="prev" s={14}/> {app.me.role==='tutor'?'Мои ученики':'Мои классы'}</button><i>/</i><span>{data?.class_name||'Группа'}</span></nav>
-    <header className="studio-hero">
-      <StudioMountain/>
-      <div className="studio-hero-copy"><div className="studio-eyebrow"><span/>КАБИНЕТ ПРЕПОДАВАТЕЛЯ</div><h1>Мастерская заданий</h1>
-        <p>Своя подборка для каждого ученика. Решение о выдаче остаётся за вами.</p>
-        <div className="studio-hero-tags"><span><Icon n="flag" s={14}/>Профильный ЕГЭ</span><span><Icon n="class" s={15}/>{data?.class_name||'Группа №'+classId}</span></div>
-      </div>
+    <header className="studio-pagehead">
+      <h1>{app.me.role === 'tutor' ? 'Задания для группы' : 'Задания для класса'}</h1>
+      <span className="pill p-em">ЕГЭ · профильная математика</span>
     </header>
-    <nav className="studio-tabs" aria-label="Разделы мастерской"><button disabled={busy} aria-current={tab==='edit'?'page':undefined} onClick={()=>{setTab('edit');setError('')}}><Icon n="map" s={17}/> Подбор заданий</button><button disabled={busy} aria-current={tab==='results'?'page':undefined} onClick={()=>{setTab('results');setError('')}}><Icon n="chart" s={17}/> Результаты выдачи</button></nav>
+    <nav className="studio-tabs" aria-label="Разделы мастерской"><button disabled={busy} aria-current={tab==='edit'?'page':undefined} onClick={()=>{setTab('edit');setError('')}}><Icon n="map" s={17}/> Подбор заданий</button><button disabled={busy} aria-current={tab==='shared'?'page':undefined} onClick={()=>{setTab('shared');setError('')}}><Icon n="class" s={17}/> Одно задание всем</button><button disabled={busy} aria-current={tab==='results'?'page':undefined} onClick={()=>{setTab('results');setError('')}}><Icon n="chart" s={17}/> Результаты выдачи</button></nav>
     {tab==='results'?<section className="studio-block studio-results"><div className="studio-kicker">Журнал группы</div><h2>Выданные работы</h2>{issued!==undefined&&<p className="studio-success" role="status"><Icon n="ok" s={17}/>Задания получили: {issued}. Они уже в кабинетах учеников.</p>}<WorkList classId={classId}/></section>:
       !data?<section className="studio-block" role="status">{error?<>{error} <button className="studio-link" onClick={()=>setLoad(x=>x+1)}>Повторить</button></>:'Готовим подборки группы…'}</section>:
       !data.rows.length?<div className="studio-empty studio-block"><Icon n="class" s={30}/><h2>Пока нет учеников профильного ЕГЭ</h2><p>Добавьте ученика с профильной математикой в группу.</p><button className="studio-link" onClick={()=>app.go('teacher')}>Вернуться к группе</button></div>:
+      tab==='shared'?<SharedWork classId={classId} data={data} uuid={uuid} today={()=>localDate(0)} defaultDue={()=>localDate(7)} onBusy={setBusy} onIssued={n=>{setIssued(n);setTab('results');window.scrollTo({top:0,behavior:'instant'})}}/>:
       <><div className="studio-layout">
         <aside className="studio-roster" aria-label="Ученики группы"><div className="studio-sectionhead"><h2>Ученики</h2><span className="studio-counter">{data.rows.length}</span></div>
           {data.ai_available&&<div className="studio-group-ai">
@@ -125,10 +129,10 @@ export default function PersonalStudio({classId}:{classId:number}){
             </div>
             {proposal&&<div className="studio-proposal" role="status"><b>{proposal.row.source==='ai'?'Предложение ИИ':'Подбор по истории'}</b><p>{proposal.notice}</p>{proposal.row.reason!==proposal.notice&&<p>{proposal.row.reason}</p>}
               {proposal.row.refs.map(ref=><div className="studio-proposed-ref" key={ref}>№{index.get(ref)?.n} · {index.get(ref)?.topic} <code>{ref}</code></div>)}
-              <div className="studio-actions">{proposal.row.refs.length>0&&<button className="studio-button small" onClick={()=>{setData(d=>d&&({...d,rows:d.rows.map(x=>x.student_id===active?proposal.row:x)}));setPicks(v=>({...v,[active]:pickFrom(proposal.row,index)}));setChanged(v=>({...v,[active]:false}));setProposals(v=>{const n={...v};delete n[active];return n})}}>Применить к подборке</button>}<button className="studio-link" onClick={()=>setProposals(v=>{const n={...v};delete n[active];return n})}>Закрыть</button></div></div>}
-            <div className="studio-sectionhead"><div><h3>Задания ученику</h3><span className="studio-sub">{changed[active]?'Подборка отредактирована вами':'Можно оставить рекомендации или выбрать свои задачи'}</span></div><b className="studio-counter">{pick.refs.filter(Boolean).length} / 2</b></div>
-            <div className="studio-grid">{[0,1].map(i=>{const p=index.get(pick.refs[i]); return p?<ProblemCard key={p.ref} p={p}><div className="studio-actions">{bankButton(i,p)}<button className="studio-remove" aria-label={'Убрать задачу '+(i+1)} onClick={()=>editPick(changeSlot(pick,i,0,''))}><Icon n="close" s={15}/></button></div></ProblemCard>:
-              <article key={i} className="studio-placeholder"><span className="studio-slot-id">0{i+1}</span><div><b>{i===0?'Первое задание':'Второе задание'}</b><small>{i===0?'Выберите задачу по теме':'Можно оставить пустым'}</small></div>{bankButton(i)}</article>})}</div>
+              <div className="studio-actions">{proposal.row.refs.length>0&&<button className="studio-button small" onClick={applyProposal}>Применить к подборке</button>}<button className="studio-link" onClick={()=>setProposals(v=>{const n={...v};delete n[active];return n})}>Закрыть</button></div></div>}
+            <div className="studio-sectionhead"><div><h3>Задания ученику</h3><span className="studio-sub">{changed[active]?'Подборка отредактирована вами':'Можно оставить рекомендации или выбрать свои задачи'}</span></div><b className="studio-counter">{num(pick.refs.length,'задание','задания','заданий')}</b></div>
+            <div className="studio-grid">{pick.refs.map((ref,i)=>{const p=index.get(ref);return p&&<ProblemCard key={ref} p={p}><div className="studio-actions">{bankButton(i,p)}<button className="studio-remove" aria-label={'Убрать задачу '+(i+1)} onClick={()=>editPick(removeSlot(pick,i))}><Icon n="close" s={15}/></button></div></ProblemCard>})}</div>
+            {pick.refs.length<MAX_TASKS?<button className="studio-button ghost studio-add-task" onClick={()=>openBank(pick.refs.length)}><Icon n="plus" s={16}/>Добавить задание</button>:<p className="studio-sub">В одной выдаче можно выбрать до {MAX_TASKS} заданий на ученика.</p>}
             </>}
           </section>)}
           {error&&<p className="studio-error" role="alert">{error}</p>}

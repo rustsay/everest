@@ -33,13 +33,14 @@ PHOTO_LIMIT = 8 * 1024 * 1024
 
 class Pick(BaseModel):
     student_id: int = Field(gt=0)
-    refs: list[str] = Field(min_length=1, max_length=2)
+    refs: list[str] = Field(min_length=1, max_length=30)
 
 
 class Issue(BaseModel):
     request_key: UUID
     due: date
     rows: list[Pick] = Field(min_length=1, max_length=300)
+    whole_class: bool = False  # one exact exercise to every current profile EGE pupil
 
 
 class Grade(BaseModel):
@@ -114,7 +115,10 @@ async def issue(class_id: int, body: Issue, teacher: User = Depends(require_teac
     cg = await db.scalar(select(ClassGroup).where(ClassGroup.id == class_id, ClassGroup.teacher_id == teacher.id).with_for_update())
     if not cg:
         raise HTTPException(404, "Класс не найден")
-    sig = hashlib.sha256(json.dumps([class_id, body.due.isoformat(), sorted((p.student_id, sorted(p.refs)) for p in body.rows)]).encode()).hexdigest()
+    intent = [class_id, body.due.isoformat(), sorted((p.student_id, sorted(p.refs)) for p in body.rows)]
+    if body.whole_class:
+        intent.append("whole-class")  # preserve old signatures for retries from older clients
+    sig = hashlib.sha256(json.dumps(intent).encode()).hexdigest()
     prev = await db.scalar(select(Batch).where(Batch.teacher_id == teacher.id, Batch.request_key == str(body.request_key)))
     if prev:
         if prev.fingerprint != sig:
@@ -126,6 +130,11 @@ async def issue(class_id: int, body: Issue, teacher: User = Depends(require_teac
     allowed = {s.id for s in await crud.class_students(db, class_id) if s.role == "student" and service.key_for(s) == "prof"}
     if len(ids) != len(body.rows) or not ids.issubset(allowed):
         raise HTTPException(422, "Проверьте список учеников профильного ЕГЭ и обновите предпросмотр")
+    if body.whole_class:
+        if ids != allowed:
+            raise HTTPException(409, "Состав группы изменился. Откройте мастерскую заново и проверьте получателей.")
+        if any(len(p.refs) != 1 for p in body.rows) or len({p.refs[0] for p in body.rows}) != 1:
+            raise HTTPException(422, "Для всей группы выберите одно и то же задание.")
     # Use the same learner-visible profile catalogue as preview, never a draft or an OGE ref.
     bank = catalog(await problems.approved(db))
     for p in body.rows:

@@ -336,6 +336,18 @@ class Variant(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
+class VariantResource(Base):
+    """Additional metadata for new private file or FIPI-only variants; old variants need no migration."""
+    __tablename__ = "variant_resources"
+
+    variant_id: Mapped[int] = mapped_column(ForeignKey("variants.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12), nullable=False)
+    filename: Mapped[str | None] = mapped_column(String(150))
+    mime: Mapped[str | None] = mapped_column(String(64))
+    # Do not fetch file bytes when listing variants, teams or checking permissions.
+    content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+
+
 class VariantAttempt(Base):
     __tablename__ = "variant_attempts"
     __table_args__ = (UniqueConstraint("variant_id", "user_id"),)

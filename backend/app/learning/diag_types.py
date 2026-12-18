@@ -179,6 +179,8 @@ def type_scores(items: list[dict], answers: dict, evals: dict[str, dict | None])
         dont = (work.get(it["id"]) or {}).get("mode") == "dont_know" or answers.get(it["id"]) == "?"
         ch = chosen(it, answers)
         for c in it["choices"]:
+            if "_short_ids" in answers and (not ch or c["type"] != ch["type"]):
+                continue  # in a short screening, we do not assess a type the pupil never chose
             if dont:
                 out[c["type"]] = 0.0
             elif ch and c["type"] == ch["type"]:

@@ -134,8 +134,8 @@ export const putProfile = (body: Partial<Pick<Me, 'name' | 'role' | 'grade' | 'e
   apiFetch('/me/profile', { method: 'PUT', body: JSON.stringify(body) })
 export const putSettings = (body: Record<string, unknown>) => apiFetch('/me/settings', { method: 'PUT', body: JSON.stringify(body) })
 
-export const startDiagnostic = (mode: 'first' | 'mock', exam = false): Promise<DiagRun> =>
-  apiFetch('/diagnostics', { method: 'POST', body: JSON.stringify({ mode, exam }) })
+export const startDiagnostic = (mode: 'first' | 'mock', exam = false, length?: 'short' | 'full'): Promise<DiagRun> =>
+  apiFetch('/diagnostics', { method: 'POST', body: JSON.stringify({ mode, exam, length }) })
 export const openDiagnostic = (mode: 'first' | 'mock'): Promise<({ open: true } & DiagRun) | { open: false }> => apiFetch(`/diagnostics/open/${mode}`)
 export const saveAnswer = (id: number, item_id: string, answer: string, position: number | null = null) =>
   apiFetch(`/diagnostics/${id}/answer`, { method: 'PUT', body: JSON.stringify({ item_id, answer, position }) })
@@ -371,7 +371,7 @@ export const getPractice = (task?: number, proto?: string, exam?: string): Promi
 export const variantCandidates = (task: number): Promise<{ items: PracticeItem[] }> => apiFetch(`/variants/candidates?task=${task}`)
 export const listVariants = (): Promise<{ variants: VariantSummary[] }> => apiFetch('/variants')
 export const getVariant = (id: number): Promise<VariantFull> => apiFetch(`/variants/${id}`)
-export const createVariant = (body: { title: string; items?: string[]; auto_tasks?: number[]; class_id?: number | null; due?: string | null }): Promise<{ id: number; items: number; missing: number[] }> =>
+export const createVariant = (body: { title: string; items?: string[]; auto_tasks?: number[]; fipi_only?: boolean; class_id?: number | null; due?: string | null }): Promise<{ id: number; items: number; missing: number[] }> =>
   apiFetch('/variants', { method: 'POST', body: JSON.stringify(body) })
 export const editVariant = (id: number, body: { title?: string; items?: string[]; class_id?: number | null; due?: string | null; unassign?: boolean }) =>
   apiFetch(`/variants/${id}`, { method: 'PUT', body: JSON.stringify(body) })

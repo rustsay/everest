@@ -8,8 +8,8 @@ export interface Choice { student_id: number; refs: string[] }
 const group = (id: number) => '/teacher/personal-work/' + id
 export const previewWork = (id: number): Promise<Preview> => apiFetch(group(id) + '/preview')
 export const recommendWork = (id: number, student: number): Promise<{row: Draft; notice: string}> => apiFetch(group(id) + '/recommend/' + student, {method: 'POST'})
-export const issueWork = (id: number, request_key: string, due: string, rows: Choice[]): Promise<{id: number; students: number}> =>
-  apiFetch(group(id) + '/issue', { method: 'POST', body: JSON.stringify({ request_key, due, rows }) })
+export const issueWork = (id: number, request_key: string, due: string, rows: Choice[], wholeClass = false): Promise<{id: number; students: number}> =>
+  apiFetch(group(id) + '/issue', { method: 'POST', body: JSON.stringify({ request_key, due, rows, ...(wholeClass ? {whole_class:true} : {}) }) })
 export const resultsWork = (id: number): Promise<{items: Work[]}> => apiFetch(group(id) + '/results')
 export const myWork = (): Promise<{items: Work[]}> => apiFetch('/me/personal-work')
 export const gradeWork = (id: number, score: number): Promise<Work> =>

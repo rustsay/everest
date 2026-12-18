@@ -23,7 +23,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   const bot = teacher ? BOT_T : BOT_S
   // on the phone the side menu is hidden: everything that is not in the bottom bar opens from «Ещё»
   const more = nav.filter(([v]) => !bot.some(([b]) => b === v))
-  const cur = view.v === 'personal-work' ? 'teacher' : view.v === 'session' || view.v === 'trajectory' ? 'check' : view.v === 'variant' ? (teacher ? 'variants' : 'practice') : view.v
+  const cur = view.v === 'personal-work' || view.v === 'class-work' ? 'teacher' : view.v === 'session' || view.v === 'trajectory' ? 'check' : view.v === 'variant' ? (teacher ? 'variants' : 'practice') : view.v
   const inMore = more.some(([v]) => v === cur)
   const [pop, setPop] = useState<NotificationItem[] | null>(null)
   const [notesBusy, setNotesBusy] = useState(false)
@@ -198,7 +198,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      {view.v !== 'personal-work' && <button className="mascot-fab" onClick={mascot} aria-label="Звёздочка: подсказка"><StarBot size={76} talk={app.talking} spin={spin} /></button>}
+      {view.v !== 'personal-work' && view.v !== 'class-work' && <button className="mascot-fab" onClick={mascot} aria-label="Звёздочка: подсказка"><StarBot size={76} talk={app.talking} spin={spin} /></button>}
       {app.speech && (
         <div className="bubble" role="status" key={app.speech.id}>
           <div className="bubble-h"><b>Звёздочка</b>

@@ -31,7 +31,7 @@ export default function DiagReport() {
         <div><p className="muted">Что получилось и где ошибки</p><h1>Разбор диагностики</h1></div>
         {list && list.length > 1 && (
           <select className="input" style={{ maxWidth: 280 }} value={id} onChange={(e) => app.go({ v: 'diag', id: e.target.value })} aria-label="Какую диагностику показать">
-            {list.map((x, i) => <option key={x.id} value={x.id}>{x.mode === 'mock' ? `Пробник` : 'Диагностика'} {x.date ? fmtD(x.date) : ''}{i === 0 ? ' (последняя)' : ''}</option>)}
+            {list.map((x, i) => <option key={x.id} value={x.id}>{x.length === 'short' ? 'Короткая диагностика' : x.mode === 'mock' ? 'Пробник' : 'Диагностика'} {x.date ? fmtD(x.date) : ''}{i === 0 ? ' (последняя)' : ''}</option>)}
           </select>
         )}
       </div>
@@ -40,6 +40,8 @@ export default function DiagReport() {
       {err && <section className="card"><p className="muted">{err}</p></section>}
       {id > 0 && !r && !err && <section className="card"><p className="muted">Собираю разбор…</p></section>}
       {r && <DiagAnalyticsView r={r} a={r.analytics} />}
+      {r?.length === 'short' && <section className="card"><h2>Проверить остальные темы</h2><p>Открой выбор диагностики и выбери полный вариант. Результат короткой сохранится.</p>
+        <button className="btn btn-line" onClick={() => dispatchEvent(new Event('everest:diag'))}>К выбору диагностики</button></section>}
     </>
   )
 }
@@ -52,8 +54,8 @@ export function DiagAnalyticsView({ r, a }: { r: DiagResult & { date?: string | 
     <div className="da">
       <section className="card da-head">
         <div className="da-sum">
-          <div><span className="label">{r.mode === 'mock' ? 'Пробник' : 'Диагностика'}{r.date ? ` · ${fmtD(r.date)}` : ''}</span>
-            <b className="num">{r.value}{r.exam.pct ? '%' : ` из ${r.exam.max}`}</b><small className="muted">{r.exam.pct ? 'готовность' : 'прогноз'}</small></div>
+          <div><span className="label">{r.length === 'short' ? 'Короткая диагностика' : r.mode === 'mock' ? 'Пробник' : 'Диагностика'}{r.date ? ` · ${fmtD(r.date)}` : ''}</span>
+            <b className="num">{r.length === 'short' ? r.sampled : r.value}{r.length === 'short' ? '' : r.exam.pct ? '%' : ` из ${r.exam.max}`}</b><small className="muted">{r.length === 'short' ? 'заданий в этой работе' : r.exam.pct ? 'готовность' : 'прогноз'}</small></div>
           <div><span className="label">Первая часть</span><b className="num">{a.part1.pts} из {a.part1.max}</b><small className="muted">заданий верно</small></div>
           {a.part2 && <div><span className="label">Вторая часть</span><b className="num">{a.part2.pts} из {a.part2.max}</b><small className="muted">первичных баллов</small></div>}
         </div>

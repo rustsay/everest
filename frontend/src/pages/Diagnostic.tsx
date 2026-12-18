@@ -18,8 +18,10 @@ interface Props {
 
 export default function Diagnostic({ mode, required, exam, onFinished, onSkip, onPause }: Props) {
   const [run, setRun] = useState<DiagRun | null>(null)
-  const [phase, setPhase] = useState<'intro' | 'mockintro' | 'q' | 'finishing'>(mode === 'mock' ? 'q' : 'intro')
+  const [phase, setPhase] = useState<'intro' | 'firstchoice' | 'mockintro' | 'q' | 'finishing'>(mode === 'mock' ? 'q' : 'intro')
   const [i, setI] = useState(0)
+  const starting = useRef(false)
+  const [choosing, setChoosing] = useState(false)
   const [err, setErr] = useState('')
   const [deadline, setDeadline] = useState<number | null>(null)
   const [saving, setSaving] = useState(false)
@@ -47,6 +49,12 @@ export default function Diagnostic({ mode, required, exam, onFinished, onSkip, o
     if (mode === 'mock') {
       // an unfinished mock goes on; a new one: choose between a usual mock and exam conditions
       openDiagnostic('mock').then((o) => { if (o.open) begin(o); else setPhase('mockintro') }).catch(fail)
+    } else if (['prof','oge','base'].includes(exam.key)) {
+      // Merely visiting the choice screen never creates a work or changes an existing one.
+      openDiagnostic('first').then(o => {
+        if (o.open && !o.choose_length) { begin(o); setPhase('intro') }
+        else setPhase('firstchoice')
+      }).catch(fail)
     } else startDiagnostic(mode).then(begin).catch(fail)
   }, [mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const startMock = (examMode: boolean) => {
@@ -146,6 +154,30 @@ export default function Diagnostic({ mode, required, exam, onFinished, onSkip, o
     next(r)
   }
 
+  if (phase === 'firstchoice') {
+    const start = async (length: 'short' | 'full') => {
+      if (starting.current) return
+      starting.current = true; setChoosing(true); setErr('')
+      try { const r = await startDiagnostic('first', false, length); begin(r); setPhase(r.length === 'short' ? 'q' : 'intro') }
+      catch (e) { setErr(String(e).replace('Error: ', '')) }
+      finally { starting.current = false; setChoosing(false) }
+    }
+    return <Frame><div className="ob-intro">
+      <span className="ob-badge"><Icon n="flag" s={18} />Диагностика</span>
+      <h1 className="ob-h">С чего начнём?</h1>
+      <p className="ob-sub">Для начала хватит десяти заданий. Посмотрим, что уже получается и какие темы стоит повторить.</p>
+      <ul className="ob-rules">
+        <li>{exam.key === 'base' ? 'Десять задач из разных тем с коротким ответом.' : 'Девять задач с коротким ответом и одна с развёрнутым решением.'}</li>
+        <li>В первой части достаточно ответа. Если приложишь фото, по нему можно будет разобрать ошибку.</li>
+        {exam.key !== 'base' && <li>В последней задаче выбери тип и приложи решение или нажми «Не знаю».</li>}
+        <li>Можно прерваться и продолжить с того же места. Темы, которые не встретятся, останутся непроверенными.</li>
+      </ul>
+      <button className="btn btn-em ob-go" disabled={choosing} onClick={() => start('short')}>Начать короткую · 10 заданий</button>
+      <button className="btn btn-line" disabled={choosing} onClick={() => start('full')}>Полная диагностика по всем типам</button>
+      {!required && onSkip && <button className="ob-link" disabled={choosing} onClick={async () => { await skipDiagnostic().catch(() => null); onSkip() }}>Пропустить</button>}
+      {err && <p role="alert" className="auth-msg">{err}</p>}
+    </div></Frame>
+  }
   if (phase === 'mockintro') {
     const mins = exam.key === 'base' ? 180 : 235
     return (
@@ -176,8 +208,8 @@ export default function Diagnostic({ mode, required, exam, onFinished, onSkip, o
       <Frame>
         <div className="ob-intro">
           <span className="ob-badge"><Icon n="flag" s={18} />{required ? 'Обязательный шаг' : 'По желанию'}</span>
-          <h1 className="ob-h">Диагностика</h1>
-          {run.typed ? (
+          <h1 className="ob-h">{run.length === 'short' ? 'Короткая диагностика' : 'Диагностика'}</h1>
+          {run.length === 'short' ? <p className="ob-sub">{run.items.length} заданий из разных тем. Остальные темы здесь не оцениваются.</p> : run.typed ? (
             <p className="ob-sub">
               Проверяем каждый тип каждого задания: {nNum} {plural(nNum, 'задача', 'задачи', 'задач')} с ответом (типы 1.1, 1.2 и дальше по порядку)
               {nSelf ? <>, во второй части {nSelf} {plural(nSelf, 'задание', 'задания', 'заданий')}: в каждом выбираешь, какой тип решать</> : null}.
@@ -190,15 +222,15 @@ export default function Diagnostic({ mode, required, exam, onFinished, onSkip, o
             </p>
           )}
           <ul className="ob-rules">
-            {exam.key === 'base'
+            {(run.length === 'short' || exam.key === 'base')
               ? <li>Впиши ответ. Если у тебя есть решение, можешь прикрепить фото: я посмотрю, где ошибка. Можно и без решения.</li>
               : <li>К каждому заданию прикрепи фото решения или нажми «Не знаю». {exam.key === 'prof' ? 'Только задание 8 можно отметить «Решил устно». ' : exam.key === 'oge' ? 'Задания 1, 11 и 19 можно отметить «Решил устно». ' : ''}По фото видно, где просто ошибка в счёте, а где непонятен способ.</li>}
-            <li>Во второй части решение проверяется по критериям ФИПИ, как на экзамене.</li>
+            {nSelf > 0 && <li>Во второй части решение проверяется по критериям ФИПИ, как на экзамене.</li>}
             <li>Правильные ответы не показываю до конца: это проверка, а не урок.</li>
-            {run.typed && <li>Если два раза подряд нажмёшь «Не знаю» в одном задании, предложу пропустить остальные его типы.</li>}
-            {run.typed && <li>Во второй части решай тот тип, который знаешь лучше. Остальные типы траектория проверит позже.</li>}
+            {run.typed && run.length !== 'short' && <li>Если два раза подряд нажмёшь «Не знаю» в одном задании, предложу пропустить остальные его типы.</li>}
+            {run.typed && nSelf > 0 && <li>Во второй части решай тот тип, который знаешь лучше. Остальные типы траектория проверит позже.</li>}
             <li>В любой момент можно сохранить прогресс и выйти, а затем продолжить с того же задания.</li>
-            <li>По ответам посчитаю прогноз, найду первопричину ошибок и соберу расписание.</li>
+            {run.length !== 'short' && <li>По ответам соберу расписание и покажу темы для повторения.</li>}
           </ul>
           {resume && <p className="ob-sub" style={{ marginTop: 4 }}>Ответы и фото сохранены. Можно выйти и вернуться позже, хоть с другого устройства: продолжишь с того же места.</p>}
           <button className="btn btn-em ob-go" onClick={() => setPhase('q')}>{resume ? `Продолжить с задания ${i + 1}` : 'Начать диагностику'}</button>
@@ -224,7 +256,7 @@ export default function Diagnostic({ mode, required, exam, onFinished, onSkip, o
       <div className="q-grid" aria-label="Навигация по заданиям">{run.items.map((x, k) => (
         <button key={x.id} disabled={blocked} aria-current={k === i ? 'step' : undefined} className={`${k === i ? 'on' : ''} ${filled(x) ? 'done' : ''}`} onClick={() => { setI(k); setErr('') }} aria-label={`Задание ${x.type ?? x.n ?? k + 1}${filled(x) ? ', заполнено' : ''}`}>{x.type ?? x.n ?? k + 1}</button>
       ))}</div>
-      <p className="q-meta">{mode === 'mock' ? 'Пробник' : 'Диагностика'} · {i + 1} из {n}
+      <p className="q-meta">{mode === 'mock' ? 'Пробник' : run.length === 'short' ? 'Короткая диагностика' : 'Диагностика'} · {i + 1} из {n}
         {it.type ? ` · задание № ${it.n}, тип ${it.type} из ${it.of_types}: ${it.type_name}` : it.choices ? ` · часть 2, задание № ${it.n}` : it.n ? ` · ${it.t === 'self' ? 'часть 2' : 'часть 1'}, задание № ${it.n}` : ''}</p>
       <fieldset disabled={saving} style={{ display: 'flex', flexDirection: 'column', gap: 16, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       {it.choices

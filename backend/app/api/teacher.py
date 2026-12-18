@@ -19,7 +19,7 @@ from app.auth.deps import get_current_user
 from app.db import crud_learning as crud
 from app.db.database import get_db
 from app.db.models import Assignment, ClassGroup, LearningPath, Material, TaskResult, TeacherReview, Textbook, User, Variant, VariantAttempt
-from app.learning import engine, llm, service, textbook_search
+from app.learning import diag_types, engine, llm, service, textbook_search
 from app.learning.content import EXAMS, NODE_BY_ID, NODES
 
 log = logging.getLogger(__name__)
@@ -128,7 +128,7 @@ async def student_detail(student_id: int, teacher: User = Depends(require_teache
                       "check": {k: last_check[t["n"]][k] for k in ("score", "max", "date")} if t["n"] in last_check else None,
                       "diag": diag_by_task[t["id"]]["status"] if t["id"] in diag_by_task else None})
     attempts = (await db.execute(select(VariantAttempt, Variant).join(Variant, Variant.id == VariantAttempt.variant_id)
-                                 .where(VariantAttempt.user_id == student_id).order_by(VariantAttempt.id.desc()))).all()
+                                 .where(VariantAttempt.user_id == student_id, Variant.owner_id == teacher.id).order_by(VariantAttempt.id.desc()))).all()
     path = (await db.execute(select(LearningPath).where(LearningPath.student_id == student_id, LearningPath.status == "active")
                              .order_by(LearningPath.id.desc()))).scalars().first()
     stage = None
@@ -181,17 +181,20 @@ async def _diag_detail(db: AsyncSession, s: User) -> dict | None:
     d = await crud.last_finished_diagnostic(db, s.id)
     if d is None:
         return None
-    items = engine.diag_items(d.exam_key, s.grade, d.variant, (d.created_at or datetime.now()).date())
+    answers = d.answers or {}
+    items = engine.items_of(d.exam_key, s.grade, d.variant, (d.created_at or datetime.now()).date(), answers)
     out = []
     for it in items:
-        st, note = _diag_status(it, d.answers or {})
-        w = ((d.answers or {}).get("_work") or {}).get(it["id"]) or {}
-        out.append({"id": it["id"], "task": it["task"], "n": it.get("n"), "q": str(it.get("q", ""))[:300], "status": st, "note": note[:300],
-                    "answer": None if it["t"] != "num" else (d.answers or {}).get(it["id"]), "right": it.get("a"),
+        st, note = _diag_status(it, answers)
+        w = (answers.get("_work") or {}).get(it["id"]) or {}
+        condition = (diag_types.chosen(it, answers) or it).get("q") or ""
+        out.append({"id": it["id"], "task": it["task"], "n": it.get("n"), "q": str(condition)[:300], "status": st, "note": note[:300],
+                    "answer": None if it["t"] != "num" else answers.get(it["id"]), "right": it.get("a"),
                     "photo": w.get("mode") == "photo"})
     good = {"верно", "верно, решение спорное"}
     an = (d.result or {}).get("analytics") or {}
-    return {"date": d.created_at.date().isoformat() if d.created_at else None, "mode": d.mode, "items": out,
+    return {"date": d.created_at.date().isoformat() if d.created_at else None, "mode": d.mode,
+            "length": "short" if "_short_ids" in answers else "full", "items": out,
             "right": sum(1 for x in out if x["status"] in good), "count": len(out),
             "summary": an.get("summary"), "facts": an.get("facts") or [], "blocks": an.get("blocks") or [], "gains": an.get("gains") or []}
 

@@ -81,7 +81,7 @@ def build(items: list[dict], answers: dict, model: dict, key: str, target: dict 
             ch = chosen(it, answers)
             if ch:
                 note = (f"тип {ch['type']} «{ch['name']}». " + note).strip()
-        share = 1 / it["of_types"] if it.get("of_types") else 1.0  # a type of a first-part task is a share of its point
+        share = 1 / it["of_types"] if it.get("of_types") and "_short_ids" not in answers else 1.0  # a type of a first-part task is a share of its point
         rows.append({
             "id": it["id"], "n": it.get("n"), "task": it["task"], "name": it.get("type_name") or t.get("name") or it.get("src", ""),
             "type": it.get("type"), "share": share,
@@ -114,6 +114,7 @@ def build(items: list[dict], answers: dict, model: dict, key: str, target: dict 
                    for k, v in sorted(blocks.items(), key=lambda kv: kv[1]["pts"] / (kv[1]["max"] or 1))],
         "part1": {"pts": round(p1pts(p1), 1), "max": round(p1max(p1), 1)},
         "typed": any(r["type"] for r in rows),
+        "sampled": "_short_ids" in answers,
         "part2": {"pts": sum(r["pts"] for r in p2), "max": sum(r["max"] for r in p2)} if p2 else None,
         "gains": gains(rows, target, key),
         "advice": [{"kind": k, "text": ADVICE[k], "tasks": [_lbl(r) for r in rows if r["kind"] == k]} for k in ADVICE if counts.get(k)],
@@ -151,7 +152,9 @@ def gains(rows: list[dict], target: dict | None, key: str) -> list[dict]:
 def facts(a: dict, model: dict, key: str, target: dict | None) -> list[str]:
     """Plain facts for the screen and for the model's conclusion (it may use only these)."""
     c = a["counts"]
-    f = [f"Первая часть: {a['part1']['pts']:g} из {a['part1']['max']:g}" + (" (доля решённых типов по каждому заданию)." if a.get("typed") else ".")]
+    f = [f"Первая часть: {a['part1']['pts']:g} из {a['part1']['max']:g}" + (" (доля решённых типов по каждому заданию)." if a.get("typed") and not a.get("sampled") else ".")]
+    if a.get("sampled"):
+        f.insert(0, f"Короткая диагностика: проверено заданий — {len(a['rows'])}. Непроверенные темы не оценивались.")
     if a.get("typed"):
         p1 = [r for r in a["rows"] if r["part"] == 1]
         f.append(f"Решено типов первой части: {sum(1 for r in p1 if r['kind'] in ('ok', 'ok_doubt'))} из {len(p1)}.")
@@ -166,7 +169,7 @@ def facts(a: dict, model: dict, key: str, target: dict | None) -> list[str]:
         weak, strong = a["blocks"][0], a["blocks"][-1]
         if weak["name"] != strong["name"]:
             f.append(f"Слабее всего блок «{weak['name']}» ({weak['pct']}%), сильнее всего «{strong['name']}» ({strong['pct']}%).")
-    if model.get("root"):
+    if model.get("root") and not a.get("sampled"):
         f.append(f"Первопричина ошибок по графу тем: «{NODE_BY_ID[model['root']]['name']}».")
     if target and key == "prof":
         f.append(f"Цель: {target['test']} тестовых баллов = {target['primary']} первичных.")

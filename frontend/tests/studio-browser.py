@@ -30,7 +30,10 @@ def stub(route):
         old=rows[int(path.rsplit('/',1)[1])-1]
         result=dict(row={**old,'refs':['f19x3','f1x2'],'source':'ai','reason':'Рекомендации по проверенным работам.'},notice='Предложение подготовлено.')
     elif path.endswith('/issue'):
-        b=req.post_data_json;assert b['rows']==[{'student_id':1,'refs':['f19x3','f1x2']},{'student_id':2,'refs':['f19x0']}],b
+        b=req.post_data_json
+        expected=([{'student_id':k,'refs':['f1x0']} for k in (1,2)] if b.get('whole_class')
+                  else [{'student_id':1,'refs':['f19x3','f1x2','f1x0']},{'student_id':2,'refs':['f19x0']}])
+        assert b['rows']==expected,b
         result=dict(id=9,students=2)
     elif path.endswith('/results'):result=dict(items=[])
     else:result={}
@@ -46,6 +49,9 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Раздать каждому своё').click(timeout=15000)
         page.get_by_role('heading',name='Анна Петрова').wait_for()
         assert page.url.endswith('#personal-work/4')
+        heading=page.get_by_role('heading',name='Задания для группы',level=1)
+        assert heading.is_visible() and page.locator('.studio-pagehead').bounding_box()['height'] < 90
+        assert page.locator('.studio-hero,.studio-mountain').count()==0
         assert page.locator('select').count()==0
         assert page.locator('.mascot-fab').count()==0
         page.screenshot(path=shots/('studio-'+str(width)+'.png'))
@@ -55,6 +61,20 @@ with sync_playwright() as pw:
         assert page.locator('.studio-learner .studio-problem-meta code').all_text_contents()==['f1x1']
         page.get_by_role('button',name='Применить к подборке').click()
         assert page.locator('.studio-learner .studio-problem-meta code').all_text_contents()==['f19x3','f1x2']
+        page.get_by_role('button',name='Добавить задание').click()
+        page.get_by_role('button',name='Выбрать',exact=True).first.click()
+        assert len(page.locator('.studio-learner .studio-problem-meta code').all_text_contents())==3
+        page.get_by_role('button',name='Одно задание всем',exact=False).click()
+        page.get_by_role('button',name='Выбрать задание',exact=True).click()
+        page.get_by_role('button',name='Выбрать',exact=True).first.click()
+        page.get_by_role('button',name='Проверить выдачу',exact=True).click()
+        assert not any(p.endswith('/issue') for p,m in calls)
+        page.get_by_role('button',name='Выдать всей группе',exact=True).click()
+        page.get_by_text('Задания получили: 2.',exact=False).wait_for()
+        assert sum(p.endswith('/issue') for p,m in calls)==1
+        calls.clear()
+        page.get_by_role('button',name='Подбор заданий',exact=False).click()
+        assert len(page.locator('.studio-learner .studio-problem-meta code').all_text_contents())==3
         page.get_by_role('button',name='Илья Серов',exact=False).click()
         page.get_by_role('button',name='Заменить').first.click()
         for n in range(1,20):
@@ -73,6 +93,14 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Подтвердить выдачу').click()
         page.get_by_text('Задания получили: 2.',exact=False).wait_for()
         assert sum(p.endswith('/issue') for p,m in calls)==1 and not errs, errs
-        calls.clear();c.close()
+        calls.clear()
+        page.goto(url+'/#teacher',wait_until='domcontentloaded')
+        page.get_by_role('button',name='Выдать работу',exact=True).click()
+        page.get_by_role('heading',name='Одно задание для всей группы').wait_for()
+        assert page.url.endswith('#class-work/4')
+        assert page.get_by_role('button',name='Вариант',exact=True).is_visible()
+        assert page.get_by_role('dialog').count()==0
+        assert page.get_by_role('button',name='Выбрать задание',exact=True).is_visible()
+        c.close()
     browser.close();server.shutdown()
 print('PASS: desktop/mobile teacher entry, bulk AI proposals not auto-applied, all 19 task filters, manual card selection, full condition, confirmed-only issue, results, no JS errors/overflow.')

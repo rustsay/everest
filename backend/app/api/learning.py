@@ -5,6 +5,7 @@ import base64
 import logging
 import re
 from datetime import date, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -199,12 +200,15 @@ def _diag_view(d: Diagnostic, items: list[dict]) -> dict:
     left = exam_left(d)
     return {"id": d.id, "mode": d.mode, "variant": d.variant, "position": d.position, "work": public_work(ans),
             "choice": dict(ans.get("_choice") or {}), "typed": ans.get("_fmt") == "types",
+            "length": "short" if "_short_ids" in ans else "full",
+            "choose_length": d.mode == "first" and d.exam_key in engine.TYPED_KEYS and "_entry_length" not in ans and not _diag_started(d),
             "answers": {k: v for k, v in ans.items() if not k.startswith("_")}, "llm_ready": settings.llm_ready,
             "items": [engine.public_item(i) for i in items], "exam": exam_info(d.exam_key),
             "exam_mode": {"limit": ans["_exam"]["limit"], "left": left} if left is not None else None}
 
 
 class DiagStart(BaseModel):
+    length: Literal["short", "full"] | None = None
     mode: str = "first"
     exam: bool = False  # a mock in exam conditions: one timer, no hints, any order, blanks allowed
 
@@ -231,7 +235,7 @@ async def start_diagnostic(body: DiagStart, user: User = Depends(get_current_use
         key = service.key_for(user)
         answers: dict = {}
         if body.mode == "first" and key in engine.TYPED_KEYS:
-            answers["_fmt"] = "types"  # every type of every task (diag_types.py); mocks stay one problem per task
+            answers = engine.entrance_answers(key, body.length or "short")
         elif body.mode == "mock" and key in ("oge", "base"):
             answers["_fmt"] = "bank"  # mocks of OGE and base: problems of the open FIPI bank
         if body.mode == "mock" and body.exam:
@@ -242,6 +246,11 @@ async def start_diagnostic(body: DiagStart, user: User = Depends(get_current_use
         db.add(d)
         await db.commit()
         await db.refresh(d)
+    elif body.mode == "first" and body.length and d.exam_key in engine.TYPED_KEYS and "_entry_length" not in (d.answers or {}) and not _diag_started(d):
+        # The old onboarding created a full run before anyone pressed Start. Only an untouched
+        # run may be converted on an explicit choice; a single answer/photo/position is preserved.
+        d.answers = engine.entrance_answers(d.exam_key, body.length)
+        await db.commit()
     items = engine.items_of(d.exam_key, user.grade, d.variant, date.today(), d.answers)
     return _diag_view(d, items)
 
@@ -261,6 +270,8 @@ async def save_answer(diag_id: int, body: AnswerIn, user: User = Depends(get_cur
     exam_guard(d)
     async with _lock(diag_id):  # photo checks write into the same answers in the background
         await db.refresh(d)
+        if body.item_id.startswith("_") or ("_short_ids" in (d.answers or {}) and body.item_id not in d.answers["_short_ids"]):
+            raise HTTPException(422, "Этого задания нет в работе")
         d.answers = {**(d.answers or {}), body.item_id: body.answer}
         if body.answer != "?":  # a real answer cancels an earlier «не знаю»
             w = dict((d.answers.get("_work") or {}))
@@ -314,15 +325,19 @@ async def finish_diagnostic(diag_id: int, user: User = Depends(get_current_user)
     row = await service.get_state(db, user.id)
     blend = d.mode == "mock"
     prev = await service.history(db, user.id, 1)
-    r = engine.apply_diag(row.data, items, d.answers or {}, blend)
+    short = "_short_ids" in (d.answers or {})
+    r = engine.apply_diag(row.data, items, d.answers or {}, blend or short)
+    if short:
+        r.update(length="short", sampled=len(items))
     if blend:
         row.data["mocks"] = int(row.data.get("mocks", 0)) + 1
     model = engine.build_model(row.data, key)
-    value = await service.add_measurement(db, user, row, f"пробник № {row.data['mocks']}" if blend else "диагностика")
+    # A sampled screen is not a measurement of a whole-exam score.
+    value = None if short else await service.add_measurement(db, user, row, f"пробник № {row.data['mocks']}" if blend else "диагностика")
     strong, weak = engine.strong_weak(model)
     plan = engine.build_plan(row.data, key, date.today())
     result = {
-        **r, "id": d.id, "mode": d.mode, "value": value, "prev": prev[-1].value if prev else None, "exam": exam_info(key),
+        **r, "id": d.id, "mode": d.mode, "value": value, "prev": prev[-1].value if prev and not short else None, "exam": exam_info(key),
         "strong": [NODE_BY_ID[n]["name"] for n in strong], "weak": [NODE_BY_ID[n]["name"] for n in weak],
         "root": model["root"], "root_name": NODE_BY_ID[model["root"]]["name"] if model["root"] else None, "basics": model["basics"],
         "plan": {"studied": plan["studied"], "days": plan["days_per_week"], "min": plan["minutes"]}, "mocks": row.data.get("mocks", 0),
@@ -349,7 +364,7 @@ async def _analytics(items: list[dict], answers: dict, model: dict, key: str, ta
                 for r in a["rows"]]
         try:
             import asyncio
-            a["summary"] = await asyncio.wait_for(llm.diag_summary(a["facts"], rows, "пробника" if mode == "mock" else "диагностики"), 40)
+            a["summary"] = await asyncio.wait_for(llm.diag_summary(a["facts"], rows, "короткой диагностики (только по проверенным заданиям, без прогноза по экзамену)" if a.get("sampled") else "пробника" if mode == "mock" else "диагностики"), 40)
         except Exception as exc:  # noqa: BLE001 - the analytics stands without the conclusion
             log.warning("diag summary failed: %s", exc)
     return a
@@ -381,7 +396,7 @@ async def list_diagnostics(user: User = Depends(get_current_user), db: AsyncSess
     """Finished diagnostics and mocks of the student, newest first (for «Мои диагностики»)."""
     res = await db.execute(select(Diagnostic).where(Diagnostic.user_id == user.id, Diagnostic.finished.is_(True)).order_by(Diagnostic.id.desc()))
     return {"items": [{"id": x.id, "mode": x.mode, "date": x.created_at.date().isoformat() if x.created_at else None,
-                       "value": (x.result or {}).get("value"), "right": (x.result or {}).get("right"), "of": (x.result or {}).get("of")}
+                       "length": (x.result or {}).get("length", "full"), "value": (x.result or {}).get("value"), "right": (x.result or {}).get("right"), "of": (x.result or {}).get("of")}
                       for x in res.scalars()]}
 
 

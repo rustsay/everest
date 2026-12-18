@@ -1,8 +1,9 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { createAssignment, createClass, deleteAssignment, reviewTask, teacherOverview, teacherStudent } from '../api/client'
 import { useApp } from '../app/store'
 import type { StudentDetail, TeacherOverview } from '../types'
 import { Icon, fmtD, taskLabel } from '../design/ui'
+import { localDate } from './workForm'
 import { inviteLink } from '../invite'
 
 export default function Teacher() {
@@ -39,7 +40,7 @@ export default function Teacher() {
         <div><p className="muted">{tutor ? 'Кабинет репетитора' : 'Кабинет учителя'}</p><h1>{tutor ? 'Мои ученики' : 'Мои классы'}</h1></div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="btn btn-line" onClick={() => app.go('materials')}><Icon n="slides" s={18} />Конспект и презентация</button>
-          {o.classes.length > 0 && <button className="btn btn-gold" onClick={() => app.openModal('Выдать работу', <AssignForm o={o} onDone={load} />)}><Icon n="plus" s={18} c="#16231F" />Выдать работу</button>}
+          {o.classes.length > 0 && <button className="btn btn-gold" onClick={() => app.go({v:'class-work',id:o.classes.length===1?String(o.classes[0].id):undefined})}><Icon n="plus" s={18} c="#16231F" />Выдать работу</button>}
         </div>
       </div>
 
@@ -147,7 +148,7 @@ function Student({ id }: { id: number }) {
       <div className="stu-sum">
         <div><span className="label">Прогноз</span><b className="num">{s.forecast}{s.pct ? '%' : ` из ${s.max}`}</b><small className="muted">{s.exam}</small></div>
         {s.target && <div><span className="label">Цель</span><b className="num">{s.target.test ?? `«${s.target.grade}»`}</b><small className="muted">{s.target.primary} {s.target.test ? 'первичных' : 'баллов'}</small></div>}
-        {s.diag && <div><span className="label">Диагностика</span><b className="num">{s.diag.right} из {s.diag.count}</b><small className="muted">{s.diag.date ? fmtD(s.diag.date) : ''}</small></div>}
+        {s.diag && <div><span className="label">{s.diag.length === 'short' ? 'Короткая диагностика' : 'Диагностика'}</span><b className="num">{s.diag.right} из {s.diag.count}</b><small className="muted">{s.diag.date ? fmtD(s.diag.date) : ''}</small></div>}
         <div><span className="label">Траектория</span><b>{s.path ? (s.path.stage ?? 'действует') : 'нет'}</b><small className="muted">{s.path ? `${s.path.count} этапов` : 'можно собрать в «Траекториях»'}</small></div>
         {s.taskmap && s.taskmap.done > 0 && <div><span className="label">Задачи банка</span><b className="num">{s.taskmap.ok} из {s.taskmap.done}</b><small className="muted">верно с первой попытки</small></div>}
       </div>
@@ -185,7 +186,7 @@ function Student({ id }: { id: number }) {
         {(s.diag.gains?.length ?? 0) > 0 && <p style={{ fontSize: 14 }}><b>Быстрее всего баллы:</b> {s.diag.gains!.slice(0, 4).map((g) => `${g.task} (${g.why})`).join('; ')}</p>}
       </>)}
       {s.diag && (
-        <details className="stu-d"><summary>Ответы диагностики{s.diag.mode === 'mock' ? ' (пробник)' : ''}</summary>
+        <details className="stu-d"><summary>Ответы диагностики{s.diag.mode === 'mock' ? ' (пробник)' : s.diag.length === 'short' ? ' (10 заданий)' : ''}</summary>
           <div className="stu-list">{s.diag.items.map((x) => (
             <div key={x.id} className="stu-row">
               <span className={`pill num ${BAD.has(x.status) ? 'p-bad' : x.status.startsWith('верно') ? 'p-em' : 'p-gold'}`}>№ {x.n ?? x.task}</span>
@@ -199,7 +200,7 @@ function Student({ id }: { id: number }) {
 
       {(s.variants?.length ?? 0) > 0 && (<>
         <h3 className="stu-h">Варианты</h3>
-        <div className="stu-list">{s.variants!.map((v, i) => <div key={i} className="stu-row"><span className="pill p-em num">{v.score}/{v.max}</span><span>{v.title} <small className="muted">{v.date ? fmtD(v.date) : ''}</small></span></div>)}</div>
+        <div className="stu-list">{s.variants!.map((v, i) => <div key={i} className="stu-row"><span className="pill p-em num">{v.max>0?`${v.score}/${v.max}`:'Сдано'}</span><span>{v.title} <small className="muted">{v.date ? fmtD(v.date) : ''}</small></span></div>)}</div>
       </>)}
 
       {s.history.length > 0 && <p className="muted" style={{ fontSize: 13 }}>Замеры: {s.history.map((h) => `${h.value} (${h.source})`).join(' → ')}</p>}
@@ -211,24 +212,29 @@ function Student({ id }: { id: number }) {
   )
 }
 
-function AssignForm({ o, onDone }: { o: TeacherOverview; onDone: () => void }) {
+export function TopicWork({ o, classId, onDone }: { o: TeacherOverview; classId:number; onDone: () => void }) {
   const app = useApp()
-  const d = new Date(); d.setDate(d.getDate() + 3)
+  const sending = useRef(false)
+  const [busy, setBusy] = useState(false), [error,setError] = useState('')
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if(sending.current)return
     const f = new FormData(e.currentTarget)
     const task = String(f.get('task') || '')
-    await createAssignment({ class_id: +String(f.get('cls')), topic: String(f.get('topic') || '').trim() || 'Задание', count: +String(f.get('count') || 5), due: String(f.get('due')), task_id: task ? +task : null })
-    app.closeModal(); app.toast('Работа выдана'); app.confetti(60); onDone()
+    sending.current=true;setBusy(true);setError('')
+    try { await createAssignment({ class_id: classId, topic: String(f.get('topic') || '').trim() || 'Задание', count: +String(f.get('count') || 5), due: String(f.get('due')), task_id: task ? +task : null })
+      app.toast('Работа выдана'); onDone()
+    } catch(e) { setError(e instanceof Error?e.message:'Не удалось выдать работу') }
+    finally { sending.current=false;setBusy(false) }
   }
   return (
     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div className="field"><label htmlFor="aCls">Класс</label><select id="aCls" name="cls" className="input">{o.classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
       <div className="field"><label htmlFor="aTopic">Тема</label><input id="aTopic" name="topic" className="input" placeholder="например, Отбор корней на отрезке" required maxLength={200} /></div>
       <div className="field"><label htmlFor="aTask">Проверка по фото</label><select id="aTask" name="task" className="input"><option value="">без проверки по фото</option>{o.tasks.map((t) => <option key={t.n} value={t.n}>задание {t.n}: {t.topic}</option>)}</select></div>
       <div className="field"><label htmlFor="aCount">Сколько задач</label><select id="aCount" name="count" className="input" defaultValue="5"><option>3</option><option>5</option><option>10</option></select></div>
-      <div className="field"><label htmlFor="aDue">Срок</label><input id="aDue" name="due" type="date" className="input" defaultValue={d.toISOString().slice(0, 10)} required /></div>
-      <button className="btn btn-gold" type="submit">Выдать</button>
+      <div className="field"><label htmlFor="aDue">Срок</label><input id="aDue" name="due" type="date" className="input" min={localDate(0)} defaultValue={localDate(3)} required /></div>
+      {error&&<p role="alert" className="studio-error">{error}</p>}
+      <button className="btn btn-gold" type="submit" disabled={busy}>{busy?'Выдаём…':'Выдать'}</button>
     </form>
   )
 }

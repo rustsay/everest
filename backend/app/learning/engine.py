@@ -87,15 +87,40 @@ def diag_items(key: str, grade: str | None, variant: int, today: date) -> list[d
 TYPED_KEYS = {"prof", "oge", "base"}  # exams whose entrance diagnostic goes by task types (learning/diag_types.py)
 
 
+# Nine short answers across different topics and one written problem (base has only short answers).
+# OGE omits the linked 1–5 plot here so questions never depend on an omitted earlier question.
+SHORT_NUMBERS = {
+    "prof": (1, 3, 4, 6, 7, 8, 9, 10, 11, 13),
+    "oge": (6, 8, 9, 10, 11, 14, 15, 17, 19, 20),
+    "base": (1, 3, 5, 6, 8, 11, 14, 15, 17, 19),
+}
+
+
+def entrance_answers(key: str, length: str) -> dict:
+    if key not in TYPED_KEYS:
+        return {}
+    answers = {"_fmt": "types", "_entry_length": length}
+    if length == "short":
+        from app.learning.diag_types import bank_items, prof_items
+        full = prof_items() if key == "prof" else bank_items(key)
+        answers["_short_ids"] = [next(it["id"] for it in full if it.get("n") == n) for n in SHORT_NUMBERS[key]]
+    return answers
+
+
 def items_of(key: str, grade: str | None, variant: int, today: date, answers: dict | None = None) -> list[dict]:
     """Items of a stored diagnostic: by task types if it was started so (answers["_fmt"] == "types"), else the
     usual one item per task (mocks and diagnostics started before Nov 2026)."""
-    if (answers or {}).get("_fmt") == "types" and key == "prof":
-        from app.learning.diag_types import prof_items
-        return [dict(it) for it in prof_items()]
-    if (answers or {}).get("_fmt") == "types" and key in ("oge", "base"):
-        from app.learning.diag_types import bank_items
-        return [dict(it) for it in bank_items(key)]
+    if (answers or {}).get("_fmt") == "types" and key in TYPED_KEYS:
+        from app.learning.diag_types import bank_items, prof_items
+        full = prof_items() if key == "prof" else bank_items(key)
+        selected = (answers or {}).get("_short_ids")
+        if selected is not None:
+            by_id = {it["id"]: it for it in full}
+            # Store the selected IDs, not a random seed or current catalogue positions.
+            # Public question objects are copies; never mutate the cached full diagnostic.
+            return [{**by_id[k], **({"photo": "optional"} if by_id[k]["t"] == "num" else {})}
+                    for k in selected if k in by_id]
+        return [dict(it) for it in full]
     if (answers or {}).get("_fmt") == "bank" and key in ("oge", "base"):  # mocks of OGE / base: one problem per task from the bank
         from app.learning.diag_types import bank_mock
         return bank_mock(key, variant)
@@ -185,6 +210,10 @@ def apply_diag(state: dict, items: list[dict], answers: dict, blend: bool) -> di
     """Update mastery / unknown / obs in `state` from one finished diagnostic or mock.
     A diagnostic by types: a first-part task gives the share of its solved types (its points are the mean),
     and every type gets its own score in state["types"] for the trajectory."""
+    if "_short_ids" in answers:
+        state["partial_screen"] = True
+    else:
+        state.pop("partial_screen", None)
     ev: dict[str, list[tuple[float, float]]] = {}
     obs: dict[str, list[float]] = {}
     pts = 0.0
@@ -234,7 +263,12 @@ def apply_diag(state: dict, items: list[dict], answers: dict, blend: bool) -> di
     if typed:
         pts = sum(sum(v) / len(v) for v in task_pts.values())
         from app.learning.diag_types import type_scores
-        state["types"] = type_scores(items, answers, evals)
+        scores = type_scores(items, answers, evals)
+        if "_short_ids" in answers:
+            # Unknown or unselected types carry no new evidence; keep any previous observations.
+            state.setdefault("types", {}).update(scores)
+        else:
+            state["types"] = scores
     nums = [i for i in items if i["t"] == "num"]
     right = sum(1 for i in nums if same_ans(answers.get(i["id"]), i["a"]))
     return {"pts": round(pts, 1), "right": right, "of": len(nums), "typed": typed}
@@ -318,7 +352,7 @@ def build_model(state: dict, key: str, mastery: dict | None = None) -> dict:
     order = {n["id"]: i for i, n in enumerate(NODES)}
     tested = [n["id"] for n in NODES if n["id"] not in unk]
     basics = bool(tested) and len(weak) >= 0.75 * len(tested)
-    if basics:  # almost everything failed: start from the first basic topic, not from a random weak one
+    if basics and not state.get("partial_screen"):  # almost everything failed: start from the first basic topic, not from a random weak one
         root = next((n["id"] for n in NODES if not n["pre"] and (n["id"] in weak or n["id"] in unk)), None)
     else:  # a weak topic whose foundations are fine; the most basic one first
         roots = [w for w in weak if all(p not in weak and p not in unk for p in NODE_BY_ID[w]["pre"])]
@@ -568,9 +602,9 @@ def build_plan(state: dict, key: str, today: date, stages: list[dict] | None = N
         k = sessions.get(cur["id"], 0)
         protos = _protos_by_types(cur, state.get("types") or {})
         pr = protos[min(k, len(protos) - 1)] if protos else None
-        weak_node = base_topic(min(cur["need"], key=lambda n: E[n]), E, set(model["unknown"]) if model["basics"] else None)
+        weak_node = base_topic(min(cur["need"], key=lambda n: E[n]), E, set(model["unknown"]) if model["basics"] and not state.get("partial_screen") else None)
         main_sub = (f"прототип «{pr['name']}»: разбор и 6-8 задач" if pr else "разбор и 6-8 задач, от простых к сложным")
-        if k == 0 and (E[weak_node] < 0.4 or (model["basics"] and weak_node in model["unknown"])):
+        if k == 0 and (E[weak_node] < 0.4 or (model["basics"] and not state.get("partial_screen") and weak_node in model["unknown"])):
             main_sub = f"сначала тема «{NODE_BY_ID[weak_node]['name']}» по учебнику, потом {main_sub}"
         idx = in_blk.index(cur)
         before = [t for t in in_blk[:idx] if t["part"] == 1 or open2]

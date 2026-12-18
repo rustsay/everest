@@ -242,6 +242,7 @@ export interface DiagItem {
 }
 export interface DiagWork { mode: 'photo' | 'dont_know' | 'oral' | null; status: 'pending' | 'done' | 'skipped' | 'error' | null; files: number; comment: string }
 export interface DiagRun {
+  length?: 'short' | 'full'; choose_length?: boolean
   id: number; mode: 'first' | 'mock'; variant: number; position: number; answers: Record<string, string>; items: DiagItem[]; exam: ExamInfo
   work: Record<string, DiagWork>; llm_ready: boolean
   /** the diagnostic by types: part-2 item id -> chosen type */
@@ -250,7 +251,8 @@ export interface DiagRun {
   exam_mode?: { limit: number; left: number } | null
 }
 export interface DiagResult {
-  pts: number; right: number; of: number; mode: 'first' | 'mock'; value: number; prev: number | null; exam: ExamInfo
+  length?: 'short' | 'full'; sampled?: number
+  pts: number; right: number; of: number; mode: 'first' | 'mock'; value: number | null; prev: number | null; exam: ExamInfo
   strong: string[]; weak: string[]; root: string | null; root_name: string | null; basics?: boolean
   plan: { studied: number; days: number; min: number }; mocks: number
   id?: number; analytics?: DiagAnalytics
@@ -268,7 +270,7 @@ export interface DiagAnalytics {
   gains: { task: string; name: string; why: string; pts: number; kind: string; part: number }[]
   advice: { kind: string; text: string; tasks: string[] }[]; facts: string[]; summary: string | null
 }
-export interface DiagListItem { id: number; mode: 'first' | 'mock'; date: string | null; value: number | null; right: number | null; of: number | null }
+export interface DiagListItem { length?: 'short' | 'full'; id: number; mode: 'first' | 'mock'; date: string | null; value: number | null; right: number | null; of: number | null }
 
 export interface NotificationItem { id: number; text: string; go: string | null; read: boolean; created_at: string | null }
 export interface ChatMsg { role: 'user' | 'assistant'; content: string }
@@ -287,7 +289,7 @@ export interface StudentDetail {
     prac?: { ok: number; all: number } | null; check?: { score: number; max: number; date: string | null } | null; diag?: string | null }[]
   history: { date: string | null; value: number; source: string }[]
   target?: Target | null
-  diag?: { date: string | null; mode: string; right: number; count: number; summary?: string | null; facts?: string[]
+  diag?: { date: string | null; mode: string; length?: 'short' | 'full'; right: number; count: number; summary?: string | null; facts?: string[]
     blocks?: { name: string; pts: number; max: number; pct: number }[]; gains?: { task: string; name: string; why: string; pts: number }[]
     items: { id: string; task: string; n: number | null; q: string; status: string; note: string; answer: string | null; right: string | null; photo: boolean }[] } | null
   checks?: { id: number; n: number; score: number; max: number; date: string | null; errors: string[]; teacher: boolean }[]
@@ -324,11 +326,12 @@ export interface BankTask { n: number; name: string; protos: { id: string; name:
 
 // ---------- practice bank and variants ----------
 export interface PracticeItem { ref: string; pid: string; task: number; proto: string; proto_name: string; q: string; src: string; check: 'answer' | 'photo'; done: 0 | 1 | null; sol: string | null; answer?: string | null; fig?: string | null; img?: string | null; ans_img?: string | null; ctx_img?: string | null; analog?: boolean }
-export interface VariantSummary { id: number; title: string; count: number; class_id: number | null; class_name: string | null; due: string | null; attempt: { score: number; max: number } | null }
+export interface VariantSummary { kind?: 'file' | 'fipi' | 'bank'; id: number; title: string; count: number; class_id: number | null; class_name: string | null; due: string | null; attempt: { score: number; max: number } | null }
 export interface VariantFull {
+  kind?: 'file' | 'fipi' | 'bank'; file?: { name: string; mime: string }
   id: number; title: string; class_id: number | null; due: string | null; owner: boolean; items: PracticeItem[]
   attempt?: { answers: Record<string, string>; results: Record<string, 0 | 1>; score: number; max: number }
-  results?: { name: string; score: number; max: number; results: Record<string, 0 | 1> }[]
+  results?: { written?: string | null; name: string; score: number; max: number; results: Record<string, 0 | 1> }[]
 }
 
 // ---------- educational trajectory ----------

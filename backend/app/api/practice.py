@@ -1,10 +1,15 @@
 """Task bank for students (practice) and variants composed by teachers and tutors from the bank."""
 from __future__ import annotations
 
+import asyncio
+import io
 import random
+import re
+from urllib.parse import quote
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +18,7 @@ from app.api.teacher import require_teacher
 from app.auth.deps import get_current_user
 from app.db import crud_learning as crud
 from app.db.database import get_db
-from app.db.models import ClassGroup, User, Variant, VariantAttempt
+from app.db.models import ClassGroup, User, Variant, VariantAttempt, VariantResource
 from app.learning import engine, problems, service
 from app.learning.taskmaps import TASK_MAPS
 
@@ -81,6 +86,7 @@ async def redo_list(user: User = Depends(get_current_user), db: AsyncSession = D
 class VariantIn(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     items: list[str] = Field(default_factory=list, max_length=MAX_ITEMS)
+    fipi_only: bool = False
     auto_tasks: list[int] = Field(default_factory=list, max_length=19)  # pick one random published problem per task
     class_id: int | None = None
     due: date | None = None
@@ -94,10 +100,11 @@ async def _check_class(db: AsyncSession, teacher: User, class_id: int | None) ->
         raise HTTPException(404, "Класс не найден")
 
 
-async def _auto(db: AsyncSession, tasks: list[int]) -> list[str]:
+async def _auto(db: AsyncSession, tasks: list[int], fipi_only: bool = False) -> list[str]:
+    from app.learning import fipi
     out = []
     for n in sorted(set(t for t in tasks if t in TASK_MAPS)):
-        pool = await problems.approved(db, n)
+        pool = fipi.problems(n) if fipi_only else await problems.approved(db, n)
         if pool:
             out.append(random.choice(pool)["ref"])
     return out
@@ -111,16 +118,59 @@ async def candidates(task: int, teacher: User = Depends(require_teacher), db: As
 @router.post("/variants")
 async def create_variant(body: VariantIn, teacher: User = Depends(require_teacher), db: AsyncSession = Depends(get_db)):
     await _check_class(db, teacher, body.class_id)
-    refs = list(dict.fromkeys(body.items)) or await _auto(db, body.auto_tasks)
+    if body.fipi_only and (body.items or body.class_id is not None or not body.auto_tasks or any(n not in TASK_MAPS for n in body.auto_tasks)):
+        raise HTTPException(422, "Выберите номера 1–19 и сначала соберите черновик ФИПИ")
+    refs = list(dict.fromkeys(body.items)) or await _auto(db, body.auto_tasks, body.fipi_only)
     found = await problems.resolve(db, refs)
     refs = [r for r in refs if r in found]
     if not refs:
         raise HTTPException(400, "В банке пока нет опубликованных задач для этих заданий")
     v = Variant(owner_id=teacher.id, title=body.title.strip(), items=refs, class_id=body.class_id, due=body.due)
     db.add(v)
+    if body.fipi_only:
+        await db.flush()
+        db.add(VariantResource(variant_id=v.id, kind="fipi"))
     await db.commit()
     await db.refresh(v)
     return {"id": v.id, "items": len(refs), "missing": [n for n in body.auto_tasks if n in TASK_MAPS and not any(found[r]["task"] == n for r in refs)]}
+
+
+_FILE_CAP = 8 * 1024 * 1024
+
+
+def _worksheet(raw: bytes, filename: str) -> tuple[str, str, bytes]:
+    """Accept only a PDF envelope for download, or a decoded and re-encoded static image."""
+    stem = re.sub(r"[^\w .()−-]", "_", re.split(r"[/\\]", filename)[-1].rsplit(".", 1)[0]).strip(" .")[:96] or "Вариант"
+    if re.match(rb"%PDF-[12]\.\d", raw) and b"%%EOF" in raw[-1024:]:
+        return stem + ".pdf", "application/pdf", raw
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.format not in {"PNG", "JPEG"} or im.width * im.height > 20_000_000 or getattr(im, "n_frames", 1) != 1:
+                raise ValueError()
+            im.thumbnail((3000, 3000))
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            out = io.BytesIO()
+            im.save(out, format="JPEG", quality=90)
+            return stem + ".jpg", "image/jpeg", out.getvalue()
+    except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
+        raise HTTPException(422, "Выберите PDF, PNG или JPEG; изображение — до 20 мегапикселей")
+
+
+@router.post("/variants/upload")
+async def upload_variant(title: str = Form(..., min_length=1, max_length=200), file: UploadFile = File(...),
+                         teacher: User = Depends(require_teacher), db: AsyncSession = Depends(get_db)):
+    raw = await file.read(_FILE_CAP + 1)
+    if len(raw) > _FILE_CAP:
+        raise HTTPException(413, "Файл больше 8 МБ")
+    if not title.strip() or not raw:
+        raise HTTPException(422, "Укажите название и непустой файл")
+    filename, mime, content = await asyncio.to_thread(_worksheet, raw, file.filename or "Вариант")
+    v = Variant(owner_id=teacher.id, title=title.strip(), items=[], class_id=None, due=None)
+    db.add(v)
+    await db.flush()
+    db.add(VariantResource(variant_id=v.id, kind="file", filename=filename, mime=mime, content=content))
+    await db.commit()
+    return {"id": v.id}
 
 
 class VariantEdit(BaseModel):
@@ -139,6 +189,8 @@ async def edit_variant(vid: int, body: VariantEdit, teacher: User = Depends(requ
     if body.title is not None:
         v.title = body.title.strip()
     if body.items is not None:
+        if await db.get(VariantResource, vid):
+            raise HTTPException(422, "Состав загруженного или ФИПИ-варианта зафиксирован в черновике")
         found = await problems.resolve(db, body.items)
         v.items = [r for r in dict.fromkeys(body.items) if r in found]
     if body.unassign:
@@ -169,9 +221,24 @@ async def _visible(db: AsyncSession, user: User, v: Variant | None) -> Variant:
         raise HTTPException(404, "Вариант не найден")
     if v.owner_id == user.id:
         return v
-    if v.class_id is not None and v.class_id in {c.id for c in await crud.student_classes(db, user.id)}:
-        return v
+    if user.role == "student" and v.class_id is not None and v.class_id in {c.id for c in await crud.student_classes(db, user.id)}:
+        resource = await db.get(VariantResource, v.id)
+        if not resource or resource.kind != "fipi" or service.key_for(user) == "prof":
+            return v
     raise HTTPException(404, "Вариант не найден")
+
+
+@router.get("/variants/{vid}/file")
+async def variant_file(vid: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await _visible(db, user, await db.get(Variant, vid))
+    resource = await db.get(VariantResource, vid)
+    if not resource or resource.kind != "file":
+        raise HTTPException(404, "Файл не найден")
+    data = await db.scalar(select(VariantResource.content).where(VariantResource.variant_id == vid))
+    return Response(data, media_type=resource.mime, headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(resource.filename or "variant", safe=""),
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store", "Content-Security-Policy": "sandbox",
+    })
 
 
 @router.get("/variants")
@@ -183,7 +250,11 @@ async def list_variants(user: User = Depends(get_current_user), db: AsyncSession
         vs = list((await db.execute(select(Variant).where(Variant.class_id.in_(cls)).order_by(Variant.id.desc()))).scalars()) if cls else []
     names = {c.id: c.name for c in (await db.execute(select(ClassGroup).where(ClassGroup.id.in_([v.class_id for v in vs if v.class_id])))).scalars()} if vs else {}
     mine = {a.variant_id: a for a in (await db.execute(select(VariantAttempt).where(VariantAttempt.user_id == user.id))).scalars()}
-    return {"variants": [{"id": v.id, "title": v.title, "count": len(v.items or []), "class_id": v.class_id, "class_name": names.get(v.class_id),
+    kinds = dict((await db.execute(select(VariantResource.variant_id, VariantResource.kind).where(
+        VariantResource.variant_id.in_([v.id for v in vs])))).all()) if vs else {}
+    if user.role == "student" and service.key_for(user) != "prof":
+        vs = [v for v in vs if kinds.get(v.id) != "fipi"]
+    return {"variants": [{"kind": kinds.get(v.id, "bank"), "id": v.id, "title": v.title, "count": len(v.items or []), "class_id": v.class_id, "class_name": names.get(v.class_id),
                           "due": v.due.isoformat() if v.due else None,
                           "attempt": {"score": mine[v.id].score, "max": mine[v.id].max_score} if v.id in mine else None} for v in vs]}
 
@@ -198,12 +269,19 @@ async def get_variant(vid: int, user: User = Depends(get_current_user), db: Asyn
     out = {"id": v.id, "title": v.title, "class_id": v.class_id, "due": v.due.isoformat() if v.due else None, "owner": owner,
            "items": [{**_public(p), "answer": p["a"] if owner or attempt else None,
                       "sol": p["sol"] if owner or attempt else None} for p in items]}
+    resource = await db.get(VariantResource, vid)
+    out["kind"] = resource.kind if resource else "bank"
+    if resource and resource.kind == "file":
+        out["file"] = {"name": resource.filename, "mime": resource.mime}
+    if not owner and not attempt:
+        for item in out["items"]:
+            item["ans_img"] = None
     if attempt:
         out["attempt"] = {"answers": attempt.answers, "results": attempt.results, "score": attempt.score, "max": attempt.max_score}
     if owner:
         rows = list((await db.execute(select(VariantAttempt, User).join(User, User.id == VariantAttempt.user_id)
                                       .where(VariantAttempt.variant_id == v.id).order_by(VariantAttempt.score.desc()))).all())
-        out["results"] = [{"name": u.name or u.email, "score": a.score, "max": a.max_score, "results": a.results} for a, u in rows]
+        out["results"] = [{"written": (a.answers or {}).get("written") if out["kind"] == "file" else None, "name": u.name or u.email, "score": a.score, "max": a.max_score, "results": a.results} for a, u in rows]
     return out
 
 
@@ -214,9 +292,19 @@ class SubmitIn(BaseModel):
 @router.post("/variants/{vid}/submit")
 async def submit_variant(vid: int, body: SubmitIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     v = await _visible(db, user, await db.get(Variant, vid))
+    if user.role != "student":
+        raise HTTPException(403, "Сдать вариант может только ученик")
     if (await db.execute(select(VariantAttempt).where(VariantAttempt.variant_id == v.id, VariantAttempt.user_id == user.id))).scalars().first():
         raise HTTPException(400, "Вариант уже сдан")
     found = await problems.resolve(db, v.items or [])
+    resource = await db.get(VariantResource, vid)
+    if resource and resource.kind == "file":
+        written = body.answers.get("written", "").strip()
+        if not 1 <= len(written) <= 8000:
+            raise HTTPException(422, "Напишите ответы или решение, до 8000 символов")
+        db.add(VariantAttempt(variant_id=v.id, user_id=user.id, answers={"written": written}, results={}, score=0, max_score=0))
+        await db.commit()
+        return {"score": 0, "max": 0, "submitted": True}
     results, score, mx = {}, 0, 0
     row = await service.get_state(db, user.id)
     tm = row.data.setdefault("tm", {})

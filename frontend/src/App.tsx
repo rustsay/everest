@@ -15,6 +15,7 @@ import Session from './pages/Session'
 import Stars from './pages/Stars'
 import Teacher from './pages/Teacher'
 import PersonalStudio from './pages/PersonalStudio'
+import ClassWork from './pages/ClassWork'
 import Tour from './pages/Tour'
 import TaskMap from './pages/TaskMap'
 import Bank from './pages/Bank'
@@ -168,6 +169,7 @@ function Main() {
     case 'session': page = view.id ? <Session sessionId={view.id} onBack={() => app.go({ v: 'check', id: 'p2' })} onChecked={app.reload} /> : <Check />; break
     case 'trajectory': page = view.id ? <TrajectoryPage sessionId={view.id} onBack={() => app.go({ v: 'session', id: view.id })} /> : <Check />; break
     case 'check': page = <Check />; break
+    case 'class-work': page = teacher ? <ClassWork classId={Number(view.id?.split('~')[0])||0} initialTab={view.id?.split('~')[1]==='variants'?'variant':'bank'} /> : <Home />; break
     case 'personal-work': page = teacher && /^\d+$/.test(view.id || '') ? <PersonalStudio classId={Number(view.id)} /> : teacher ? <Teacher /> : <Home />; break
     case 'teacher': page = teacher ? <Teacher /> : <Home />; break
     case 'materials': page = teacher ? <Materials /> : <Home />; break
@@ -182,7 +184,7 @@ function Main() {
     case 'path': page = teacher ? <TeacherPaths /> : <PathPage />; break
     case 'paths': page = teacher ? <TeacherPaths /> : <PathPage />; break
     case 'variants': page = teacher ? <Variants /> : <Practice />; break
-    case 'variant': page = view.id ? <VariantPage id={Number(view.id)} /> : teacher ? <Variants /> : <Practice />; break
+    case 'variant': page = view.id ? <VariantPage key={view.id} id={Number(view.id.split('~')[0])} targetClass={Number(view.id.split('~')[1]) || undefined} /> : teacher ? <Variants /> : <Practice />; break
     case 'chat': page = teacher ? <Chat teacher /> : <Chat teacher={false} />; break
     case 'admin': page = me.admin ? <Admin /> : teacher ? <Teacher /> : <Home />; break
     case 'awards': page = teacher ? <Teacher /> : <Stars />; break

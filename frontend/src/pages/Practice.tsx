@@ -43,8 +43,8 @@ export default function Practice() {
             {vars.map((v) => (
               <button key={v.id} className="item" onClick={() => app.go({ v: 'variant', id: String(v.id) })}>
                 <Icon n="pen" s={18} />
-                <span className="t-strong" style={{ flex: 1 }}>{v.title}<small className="muted" style={{ display: 'block', fontWeight: 600 }}>{v.count} задач{v.due ? ` · сдать до ${fmtD(v.due)}` : ''}{v.class_name ? ` · ${v.class_name}` : ''}</small></span>
-                {v.attempt ? <span className="pill p-em num">{v.attempt.score} из {v.attempt.max}</span> : <span className="pill p-gold">не решён</span>}
+                <span className="t-strong" style={{ flex: 1 }}>{v.title}<small className="muted" style={{ display: 'block', fontWeight: 600 }}>{v.kind==='file'?'Свой файл':v.count+' задач'}{v.due ? ` · сдать до ${fmtD(v.due)}` : ''}{v.class_name ? ` · ${v.class_name}` : ''}</small></span>
+                {v.attempt ? <span className="pill p-em num">{!v.attempt.max?'Сдано':v.attempt.score+' из '+v.attempt.max}</span> : <span className="pill p-gold">не решён</span>}
               </button>
             ))}
           </div>
