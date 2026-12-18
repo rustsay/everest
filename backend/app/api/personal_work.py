@@ -6,14 +6,16 @@ from collections import defaultdict
 import hashlib
 import io
 import json
+from itertools import islice
+from typing import Annotated
 from datetime import date, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from PIL import Image, ImageOps, UnidentifiedImageError
-from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -24,23 +26,39 @@ from app.db.database import get_db
 from app.db.models import ClassGroup, ClassMember, Diagnostic, LearnerState, PersonalWorkBatch as Batch, PersonalWorkItem as Item, User
 from app.learning import engine, personal_recommend as rec, problems, service
 from app.learning.content import EXAMS
-from app.learning.personal_work import catalog, public
+from app.learning.personal_work import catalog, map_index, public
 
 router = APIRouter(tags=["personal-work"])
 MAX_POINTS = {t["n"]: int(t.get("max") or 1) for t in EXAMS["prof"]["tasks"]}
 PHOTO_LIMIT = 8 * 1024 * 1024
 
 
+# The finite, teacher-visible catalogue and actual class roster set the limits, not a UI quota.
+Ref = Annotated[str, Field(min_length=1, max_length=40)]
+PupilID = Annotated[int, Field(gt=0)]
+
+
 class Pick(BaseModel):
-    student_id: int = Field(gt=0)
-    refs: list[str] = Field(min_length=1, max_length=30)
+    student_id: PupilID
+    refs: list[Ref] = Field(min_length=1)
 
 
 class Issue(BaseModel):
     request_key: UUID
     due: date
-    rows: list[Pick] = Field(min_length=1, max_length=300)
-    whole_class: bool = False  # one exact exercise to every current profile EGE pupil
+    rows: list[Pick] | None = Field(default=None, min_length=1)
+    whole_class: bool = False
+    shared_refs: list[Ref] | None = Field(default=None, min_length=1)
+    student_ids: list[PupilID] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def check_shape(self):
+        if self.shared_refs is not None or self.student_ids is not None:
+            if not self.whole_class or self.rows is not None or self.shared_refs is None or self.student_ids is None:
+                raise ValueError("Для общей подборки укажите задания и список получателей, без персональных строк.")
+        elif self.rows is None:
+            raise ValueError("Добавьте задания и проверьте список получателей.")
+        return self
 
 
 class Grade(BaseModel):
@@ -91,6 +109,7 @@ async def _prepare(class_id, teacher, db, only_student=None):
     result = {"rows": rows, "other_exam": other, "class_name": cg.name, "ai_available": rec.ai_available()}
     if only_student is None:
         result["bank"] = [public(p) for p in bank.values()]
+        result["maps"] = map_index(bank)
     return result, options
 
 
@@ -115,43 +134,65 @@ async def issue(class_id: int, body: Issue, teacher: User = Depends(require_teac
     cg = await db.scalar(select(ClassGroup).where(ClassGroup.id == class_id, ClassGroup.teacher_id == teacher.id).with_for_update())
     if not cg:
         raise HTTPException(404, "Класс не найден")
-    intent = [class_id, body.due.isoformat(), sorted((p.student_id, sorted(p.refs)) for p in body.rows)]
-    if body.whole_class:
-        intent.append("whole-class")  # preserve old signatures for retries from older clients
-    sig = hashlib.sha256(json.dumps(intent).encode()).hexdigest()
+    if body.rows is not None:
+        students = [row.student_id for row in body.rows]
+        shared = body.rows[0].refs if body.whole_class else None
+        if shared is not None and any(row.refs != shared for row in body.rows):
+            raise HTTPException(422, "Для всей группы должен быть один и тот же список заданий.")
+    else:
+        students = body.student_ids
+        shared = body.shared_refs
+    if len(set(students)) != len(students):
+        raise HTTPException(422, "Получатель указан дважды. Обновите список.")
+
+    def fingerprint(intent):
+        return hashlib.sha256(json.dumps(intent).encode()).hexdigest()
+
+    if shared is not None:
+        # Hash the roster and ordered exercises only once, not the entire Cartesian product.
+        sig = fingerprint([class_id, body.due.isoformat(), "shared-list", sorted(students), shared])
+    else:
+        sig = fingerprint([class_id, body.due.isoformat(), sorted((p.student_id, sorted(p.refs)) for p in body.rows)])
     prev = await db.scalar(select(Batch).where(Batch.teacher_id == teacher.id, Batch.request_key == str(body.request_key)))
     if prev:
-        if prev.fingerprint != sig:
+        valid = prev.fingerprint == sig
+        if not valid and shared is not None and len(shared) == 1:
+            # One-task confirmations issued by a previous version used this exact hash.
+            valid = prev.fingerprint == fingerprint([class_id, body.due.isoformat(), sorted((s, shared) for s in students), "whole-class"])
+        if not valid:
             raise HTTPException(409, "Эта выдача уже подтверждена с другим содержимым")
-        return {"id": prev.id, "students": len(body.rows)}
+        return {"id": prev.id, "students": len(students)}
     if body.due < date.today():
         raise HTTPException(422, "Срок уже прошёл")
-    ids = {p.student_id for p in body.rows}
+    ids = set(students)
     allowed = {s.id for s in await crud.class_students(db, class_id) if s.role == "student" and service.key_for(s) == "prof"}
-    if len(ids) != len(body.rows) or not ids.issubset(allowed):
+    if not ids.issubset(allowed):
         raise HTTPException(422, "Проверьте список учеников профильного ЕГЭ и обновите предпросмотр")
-    if body.whole_class:
-        if ids != allowed:
-            raise HTTPException(409, "Состав группы изменился. Откройте мастерскую заново и проверьте получателей.")
-        if any(len(p.refs) != 1 for p in body.rows) or len({p.refs[0] for p in body.rows}) != 1:
-            raise HTTPException(422, "Для всей группы выберите одно и то же задание.")
-    # Use the same learner-visible profile catalogue as preview, never a draft or an OGE ref.
+    if body.whole_class and ids != allowed:
+        raise HTTPException(409, "Состав группы изменился. Откройте подборку заново и проверьте получателей.")
+
+    # Validate exactly what the teacher saw; no draft/foreign refs, silently dropped tasks, or duplicate items.
     bank = catalog(await problems.approved(db))
-    for p in body.rows:
-        if len(set(p.refs)) != len(p.refs) or any(r not in bank for r in p.refs):
+    snapshots = {}
+    for refs in ([shared] if shared is not None else (p.refs for p in body.rows)):
+        if len(set(refs)) != len(refs) or any(r not in bank for r in refs):
             raise HTTPException(422, "Задача больше не доступна или выбрана дважды. Обновите предпросмотр.")
+        for ref in refs:
+            if ref not in snapshots:
+                b = bank[ref]
+                snapshots[ref] = {**public(b), "a": b.get("a"), "max": MAX_POINTS[b["task"]]}
+
     batch = Batch(teacher_id=teacher.id, class_id=class_id, request_key=str(body.request_key), due=body.due, fingerprint=sig)
     db.add(batch)
     await db.flush()
-    for p in body.rows:
-        for ref in p.refs:
-            # Snapshot the displayed condition and private key together so later edits/deletions cannot
-            # change an issued assignment. FIPI images use stable bundled IDs.
-            b = bank[ref]
-            db.add(Item(batch_id=batch.id, student_id=p.student_id, ref=ref,
-                        problem={**public(b), "a": b.get("a"), "max": MAX_POINTS[b["task"]]}))
+    # Copies keep their own answers and immutable condition, but do not allocate N×M ORM objects.
+    assignments = ((s, shared) for s in students) if shared is not None else ((p.student_id, p.refs) for p in body.rows)
+    copies = ({"batch_id": batch.id, "student_id": sid, "ref": ref, "problem": snapshots[ref]}
+              for sid, refs in assignments for ref in refs)
+    while chunk := list(islice(copies, 256)):
+        await db.execute(insert(Item), chunk)
     await db.commit()
-    return {"id": batch.id, "students": len(body.rows)}
+    return {"id": batch.id, "students": len(students)}
 
 
 def view(it: Item, b: Batch, name: str | None = None) -> dict:
@@ -168,19 +209,49 @@ def mine(user: User):
             .where(Item.student_id == user.id))
 
 
+async def _work_page(db, query, order, offset, limit, teacher=False):
+    """Old clients get their full list; new ones fetch only the visible page and its scoped counts."""
+    if limit is None and offset:
+        raise HTTPException(422, "Для постраничной загрузки укажите размер страницы.")
+    out = {}
+    if limit is not None:
+        totals = query.with_only_columns(func.count(Item.id), func.count(Item.submitted), func.count(Item.score),
+                                         maintain_column_froms=True)
+        out["total"], out["submitted"], out["scored"] = (await db.execute(totals)).one()
+        query = query.offset(offset).limit(limit)
+    rows = (await db.execute(query.order_by(*order))).all()
+    if teacher:
+        out["items"] = [view(it, batch, name or f"Ученик {it.student_id}") for it, batch, name in rows]
+    else:
+        out["items"] = [view(it, batch) for it, batch in rows]
+    return out
+
+
 @router.get("/me/personal-work")
-async def my_work(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    rows = (await db.execute(mine(user).order_by(Batch.due, Item.id))).all()
-    return {"items": [view(it, b) for it, b in rows]}
+async def my_work(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+                  offset: int = Query(0, ge=0), limit: int | None = Query(None, ge=1, le=200)):
+    return await _work_page(db, mine(user), (Batch.due, Item.id), offset, limit)
 
 
 @router.get("/teacher/personal-work/{class_id}/results")
-async def results(class_id: int, teacher: User = Depends(require_teacher), db: AsyncSession = Depends(get_db)):
+async def results(class_id: int, teacher: User = Depends(require_teacher), db: AsyncSession = Depends(get_db),
+                  offset: int = Query(0, ge=0), limit: int | None = Query(None, ge=1, le=200),
+                  student_id: int | None = Query(None, gt=0)):
     await _own_class(db, teacher, class_id)
-    rows = (await db.execute(select(Item, Batch, User.name).join(Batch, Batch.id == Item.batch_id)
-                            .join(User, User.id == Item.student_id).where(Batch.class_id == class_id, Batch.teacher_id == teacher.id)
-                            .order_by(Batch.id.desc(), Item.student_id, Item.id))).all()
-    return {"items": [view(it, b, name or f"Ученик {it.student_id}") for it, b, name in rows]}
+    q = (select(Item, Batch, User.name).join(Batch, Batch.id == Item.batch_id)
+         .join(User, User.id == Item.student_id).where(Batch.class_id == class_id, Batch.teacher_id == teacher.id))
+    pupils = None
+    if limit is not None:
+        # Filter entries reflect this teacher's issued work in this group, not every user in the system.
+        listed = await db.execute(q.with_only_columns(Item.student_id, User.name, maintain_column_froms=True)
+                                  .distinct().order_by(User.name, Item.student_id))
+        pupils = [{"id": uid, "name": name or f"Ученик {uid}"} for uid, name in listed]
+    if student_id is not None:
+        q = q.where(Item.student_id == student_id)
+    page = await _work_page(db, q, (Batch.id.desc(), Item.student_id, Item.id), offset, limit, teacher=True)
+    if pupils is not None:
+        page["pupils"] = pupils
+    return page
 
 
 def photo_jpeg(data: bytes) -> bytes:

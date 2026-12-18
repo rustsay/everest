@@ -148,6 +148,32 @@ class DiagnosticProgressTests(unittest.IsolatedAsyncioTestCase):
             d.answers = answers
             await db.commit()
 
+    async def test_dashboard_distinguishes_short_screen_from_whole_exam_evidence(self):
+        async with self.factory() as db:
+            db.add_all([
+                Diagnostic(id=self.run.id + 4, user_id=self.owner.id, mode='first', exam_key='oge',
+                           finished=True, answers={'_short_ids': ['t1']}),
+                Diagnostic(id=self.run.id + 3, user_id=self.owner.id, mode='mock', exam_key='prof',
+                           finished=True, answers={}),
+                Diagnostic(id=self.run.id + 2, user_id=self.other.id, mode='mock', exam_key='oge',
+                           finished=True, answers={}),
+            ])
+            await db.commit()
+            recent, whole = await learning.crud.dashboard_diagnostics(db, self.owner.id, 'oge')
+            self.assertEqual(recent.id, self.run.id + 4)
+            self.assertIsNone(whole)
+            for increment, mode in ((0, 'first'), (1, 'mock')):
+                if not increment:
+                    finished = await db.get(Diagnostic, self.run.id)
+                    finished.finished = True
+                else:
+                    db.add(Diagnostic(id=self.run.id + increment, user_id=self.owner.id, mode=mode,
+                                      exam_key='oge', finished=True, answers={}))
+                await db.commit()
+                recent, whole = await learning.crud.dashboard_diagnostics(db, self.owner.id, 'oge')
+                self.assertEqual(recent.id, self.run.id + 4)
+                self.assertEqual(whole.mode, mode)
+
     async def test_answers_do_not_override_saved_navigation_position(self):
         r = await self.client.put(self.base + '/progress', json={'position': 1})
         self.assertEqual(r.status_code, 200)

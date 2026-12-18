@@ -11,3 +11,6 @@
 .pw-photo { display:block; max-width:100%; max-height:70vh; margin-top:.5rem }
 .pw-answer { white-space:pre-wrap; overflow-wrap:anywhere }
 .pw-pupil { margin-bottom:1rem }
+
+.pw-filter,.pw-more { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem; margin:.75rem 0 }
+.pw-filter .input { flex:0 1 16rem; width:auto; min-width:0 }

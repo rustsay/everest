@@ -10,13 +10,14 @@ import DiagWorkPhotos from '../components/DiagWorkPhotos'
 interface Props {
   mode: 'first' | 'mock'
   required: boolean
+  preferFull?: boolean
   exam: ExamInfo
   onFinished: (r: DiagResult) => void
   onSkip?: () => void
   onPause?: () => void
 }
 
-export default function Diagnostic({ mode, required, exam, onFinished, onSkip, onPause }: Props) {
+export default function Diagnostic({ mode, required, exam, onFinished, onSkip, onPause, preferFull = false }: Props) {
   const [run, setRun] = useState<DiagRun | null>(null)
   const [phase, setPhase] = useState<'intro' | 'firstchoice' | 'mockintro' | 'q' | 'finishing'>(mode === 'mock' ? 'q' : 'intro')
   const [i, setI] = useState(0)
@@ -53,10 +54,11 @@ export default function Diagnostic({ mode, required, exam, onFinished, onSkip, o
       // Merely visiting the choice screen never creates a work or changes an existing one.
       openDiagnostic('first').then(o => {
         if (o.open && !o.choose_length) { begin(o); setPhase('intro') }
+        else if (preferFull) return startDiagnostic('first', false, 'full').then(r => { begin(r); setPhase('intro') })
         else setPhase('firstchoice')
       }).catch(fail)
     } else startDiagnostic(mode).then(begin).catch(fail)
-  }, [mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mode, preferFull]) // eslint-disable-line react-hooks/exhaustive-deps
   const startMock = (examMode: boolean) => {
     setErr('')
     startDiagnostic('mock', examMode).then((r) => { begin(r); setPhase('q') }).catch((e) => setErr(String(e).replace('Error: ', '')))

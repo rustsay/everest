@@ -3,6 +3,8 @@
 RUN_DB_TESTS=1 python -m unittest discover -s tests -p test_personal_work.py -v
 """
 import io
+import hashlib
+import json
 import os
 import unittest
 from datetime import date, timedelta
@@ -18,7 +20,7 @@ from app.api import personal_work as api
 from app.auth.service import create_token
 from app.config import settings
 from app.db.database import Base, get_db
-from app.db.models import ClassGroup, ClassMember, Diagnostic, PersonalWorkItem, User
+from app.db.models import ClassGroup, ClassMember, Diagnostic, PersonalWorkBatch, PersonalWorkItem, User
 from app.learning import engine, fipi, problems
 from app.learning.personal_work import catalog, propose, public
 
@@ -176,32 +178,98 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(draft["refs"])
         self.assertNotIn(seed["ref"], draft["refs"])
 
-    async def test_long_personal_lists_and_one_exact_task_for_the_whole_profile_class(self):
+    async def test_large_manual_list_and_complete_topic_are_independent_copies(self):
         preview = await self.hit("GET", self.prefix + "/preview", self.teacher)
-        refs = [p["ref"] for p in preview["bank"][:31]]
+        bank = preview["bank"]
+        numbers = {m["n"]: m for m in preview["maps"]}
+        self.assertEqual(list(numbers), list(range(1, 20)))
+        for n, m in numbers.items():
+            for proto in m["protos"]:
+                self.assertEqual(proto["count"], sum(p["n"] == n and p["proto"] == proto["id"] for p in bank))
+        topic = next(p for p in numbers[19]["protos"] if p["id"] == "num")
+        refs = [p["ref"] for p in bank if p["n"] == 19 and p["proto"] == topic["id"]]
+        self.assertEqual(len(refs), topic["count"])
+        self.assertGreater(len(refs), 30)
         due = (date.today() + timedelta(days=5)).isoformat()
-        issue = {"request_key":str(uuid4()), "due":due, "rows":[{"student_id":self.a.id,"refs":refs[:30]}]}
-        await self.hit("POST", self.prefix+"/issue", self.teacher, json=issue)
-        mine = (await self.hit("GET", "/api/me/personal-work", self.a))["items"]
-        self.assertEqual([x["ref"] for x in mine],refs[:30])
-        hdr={"Authorization":"Bearer "+create_token(self.teacher.id)}
-        too_many={**issue,"request_key":str(uuid4()),"rows":[{"student_id":self.a.id,"refs":refs}]}
-        self.assertEqual((await self.client.post(self.prefix+"/issue",headers=hdr,json=too_many)).status_code,422)
-        group={"request_key":str(uuid4()),"due":due,"whole_class":True,
-               "rows":[{"student_id":s.id,"refs":[refs[-1]]} for s in (self.a,self.b,self.c)]}
-        for rows,code in [(group["rows"][:-1],409),
-                          ([*group["rows"][:-1],{"student_id":self.c.id,"refs":[refs[1]]}],422),
-                          (group["rows"]+[{"student_id":self.other.id,"refs":[refs[-1]]}],422)]:
-            resp=await self.client.post(self.prefix+"/issue",headers=hdr,json={**group,"rows":rows})
-            self.assertEqual(resp.status_code,code,resp.text)
-        self.assertFalse((await self.hit("GET","/api/me/personal-work",self.c))["items"])
-        issued=await self.hit("POST",self.prefix+"/issue",self.teacher,json=group)
-        self.assertEqual(issued["students"],3)
-        self.assertEqual(await self.hit("POST",self.prefix+"/issue",self.teacher,json=group),issued)
-        for pupil in (self.a,self.b,self.c):
-            tasks=(await self.hit("GET","/api/me/personal-work",pupil))["items"]
-            self.assertEqual([x["ref"] for x in tasks if x["batch_id"]==issued["id"]],[refs[-1]])
-        self.assertFalse((await self.hit("GET","/api/me/personal-work",self.other))["items"])
+        issue = {"request_key":str(uuid4()), "due":due, "rows":[{"student_id":self.a.id,"refs":refs}]}
+        personal = await self.hit("POST", self.prefix+"/issue", self.teacher, json=issue)
+        group = {"request_key":str(uuid4()), "due":due, "whole_class":True, "shared_refs":refs,
+                 "student_ids":[self.a.id, self.b.id, self.c.id]}
+        issued = await self.hit("POST", self.prefix+"/issue", self.teacher, json=group)
+        self.assertEqual(issued["students"], 3)
+        self.assertEqual(await self.hit("POST", self.prefix+"/issue", self.teacher, json=group), issued)
+        for pupil in (self.a, self.b, self.c):
+            tasks = (await self.hit("GET", "/api/me/personal-work", pupil))["items"]
+            shared = [item for item in tasks if item["batch_id"] == issued["id"]]
+            self.assertEqual([x["ref"] for x in shared], refs)
+            self.assertTrue(all(x["q"] or x["img"] for x in shared))
+            self.assertTrue(all("a" not in x for x in shared))
+            self.assertEqual([x["ref"] for x in tasks if x["batch_id"] == personal["id"]], refs if pupil is self.a else [])
+        self.assertFalse((await self.hit("GET", "/api/me/personal-work", self.other))["items"])
+
+    async def test_whole_bank_and_legacy_idempotency(self):
+        preview = await self.hit("GET", self.prefix + "/preview", self.teacher)
+        refs = [p["ref"] for p in preview["bank"]]
+        due = date.today() + timedelta(days=3)
+        ids = [p["student_id"] for p in preview["rows"]]
+        hdr = {"Authorization":"Bearer "+create_token(self.teacher.id)}
+        group = {"request_key":str(uuid4()), "due":due.isoformat(), "whole_class":True, "student_ids":ids, "shared_refs":refs}
+        for change, code in [({"student_ids":ids[:-1]},409), ({"student_ids":ids+[self.other.id]},422),
+                             ({"student_ids":ids+ids[:1]},422), ({"shared_refs":[]},422),
+                             ({"shared_refs":refs+refs[:1]},422), ({"shared_refs":refs+["unpublished"]},422),
+                             ({"whole_class":False},422), ({"rows":[{"student_id":ids[0],"refs":refs[:1]}]},422)]:
+            r = await self.client.post(self.prefix+"/issue", headers=hdr, json={**group, **change})
+            self.assertEqual(r.status_code, code, r.text)
+        self.assertFalse((await self.hit("GET", "/api/me/personal-work", self.b))["items"])
+        issued = await self.hit("POST", self.prefix+"/issue", self.teacher, json=group)
+        r = await self.client.post(self.prefix+"/issue",headers=hdr,json={**group,"shared_refs":refs[:-1]})
+        self.assertEqual(r.status_code,409)
+        for u in (self.a, self.b, self.c):
+            tasks = (await self.hit("GET", "/api/me/personal-work", u))["items"]
+            self.assertEqual([(t["batch_id"],t["ref"]) for t in tasks], [(issued["id"],r) for r in refs])
+        # New format can retry a one-task batch created by old releases, without duplicate issue.
+        legacy = {"request_key":str(uuid4()), "due":due.isoformat(), "whole_class":True,
+                  "rows":[{"student_id":s,"refs":refs[:1]} for s in ids]}
+        r = await self.client.post(self.prefix+"/issue",headers=hdr,json={
+            **legacy,"rows":legacy["rows"][:-1]+[{"student_id":ids[-1],"refs":refs[1:2]}]})
+        self.assertEqual(r.status_code,422)
+        old = await self.hit("POST",self.prefix+"/issue",self.teacher,json=legacy)
+        async with self.session() as db:
+            batch = await db.get(PersonalWorkBatch, old["id"])
+            intent = [self.group.id, due.isoformat(), sorted((s, refs[:1]) for s in ids), "whole-class"]
+            batch.fingerprint = hashlib.sha256(json.dumps(intent).encode()).hexdigest()
+            await db.commit()
+        self.assertEqual(await self.hit("POST",self.prefix+"/issue",self.teacher,json=legacy), old)
+        self.assertEqual(await self.hit("POST",self.prefix+"/issue",self.teacher,json={
+            **group, "request_key":legacy["request_key"], "shared_refs":refs[:1]}),old)
+
+    async def test_long_list_pages_are_scoped_and_counts_use_all_assignments(self):
+        pre = await self.hit("GET", self.prefix + "/preview", self.teacher)
+        refs = [p["ref"] for p in pre["bank"] if p["n"] <= 12][:8]
+        body = {"request_key":str(uuid4()), "due":date.today().isoformat(), "whole_class":True,
+                "student_ids":[self.a.id,self.b.id,self.c.id], "shared_refs":refs}
+        await self.hit("POST", self.prefix+"/issue", self.teacher, json=body)
+        first = await self.hit("GET", "/api/me/personal-work?offset=0&limit=3", self.a)
+        self.assertEqual((first["total"],first["submitted"],first["scored"]), (8,0,0))
+        await self.hit("POST", f"/api/me/personal-work/items/{first['items'][0]['id']}/submit", self.a,
+                       data={"answer":"999"})
+        later = await self.hit("GET", "/api/me/personal-work?offset=3&limit=3", self.a)
+        self.assertEqual((later["total"],later["submitted"],later["scored"]), (8,1,1))
+        self.assertEqual([x["ref"] for x in later["items"]], refs[3:6])
+        other = await self.hit("GET", "/api/me/personal-work?limit=3", self.other)
+        self.assertEqual(other, {"items":[], "total":0, "submitted":0, "scored":0})
+        full = await self.hit("GET",self.prefix+"/results",self.teacher)
+        paged = await self.hit("GET",self.prefix+"/results?offset=22&limit=3",self.teacher)
+        self.assertEqual((paged["total"],paged["submitted"],paged["scored"]), (24,1,1))
+        self.assertEqual(paged["items"],full["items"][22:25])
+        filtered = await self.hit("GET",self.prefix+f"/results?limit=3&student_id={self.a.id}",self.teacher)
+        self.assertEqual(filtered["pupils"],paged["pupils"])
+        self.assertEqual({p["id"] for p in filtered["pupils"]},{self.a.id,self.b.id,self.c.id})
+        self.assertEqual([x["student_id"] for x in filtered["items"]],[self.a.id]*3)
+        self.assertEqual((filtered["total"],filtered["submitted"],filtered["scored"]),(8,1,1))
+        empty = await self.hit("GET",self.prefix+f"/results?limit=3&student_id={self.other.id}",self.teacher)
+        self.assertEqual(empty["total"],0)
+
 
     async def test_student_specific_ai_is_explicit_scoped_and_never_issues(self):
         from unittest.mock import AsyncMock, patch

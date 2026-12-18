@@ -65,6 +65,8 @@ export default function TaskMap({ n }: { n: number }) {
           <p className="muted" style={{ fontSize: 13.5, marginTop: 4 }}>Пройдено прототипов: {d.total.covered} из {d.total.of}.{start ? <> Начни с «{start.name}».</> : null}</p>
         </div>
         {start && <button className="btn btn-em" onClick={() => setSel({ kind: 'proto', id: start.id })}>Открыть «{start.name.split(':')[0]}»</button>}
+        {app.me.role !== 'student' && app.exam === 'prof' && (d.exam ?? 'prof') === 'prof' && d.protos.some(p => p.problems.length > 0) &&
+          <button className="btn btn-line" onClick={() => app.go({ v: 'class-work', id: `0~topic~${d.n}` })}><Icon n="class" s={16} />Выбрать задачи для группы</button>}
       </section>
 
       <section aria-label="Карта задания">
@@ -266,7 +268,11 @@ function ProtoPanel({ d, p, onChanged, onPick }: { d: TaskMapData; p: TmProto; o
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
           {p.skills.map((sid) => { const s = d.skills.find((x) => x.id === sid); return s ? <button key={sid} className={`pill ${s.pct == null ? '' : 'p-' + lvl(s)}`} style={{ border: s.pct == null ? '1.5px dashed var(--line)' : 0, cursor: 'pointer', minHeight: 30 }} onClick={() => onPick({ kind: 'skill', id: sid })}>{s.name} · {s.pct == null ? 'не решал' : s.pct + '%'}</button> : null })}
         </div></div>}
-      <div className="tm-sec"><span className="label">Проверь себя · {p.problems.length} {zadach(p.problems.length)}</span>
+      <div className="tm-sec"><span className="label">Задачи по теме · {p.problems.length} {zadach(p.problems.length)}</span>
+        {app.me.role !== 'student' && app.exam === 'prof' && (d.exam ?? 'prof') === 'prof' && p.problems.length > 0 &&
+          <div style={{ marginTop: 8 }}><button className="btn btn-sm btn-line" onClick={() => app.go({ v: 'class-work', id: `0~topic~${d.n}~${p.id}` })}>
+            <Icon n="class" s={16} />Выбрать задачи этой темы для группы
+          </button></div>}
         {p.problems.length ? <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>{p.problems.map((q, i) => <Problem key={q.id} n={d.n} i={i} q={q} onDone={onChanged} />)}</div>
           : <p className="muted" style={{ fontSize: 13.5, marginTop: 6 }}>Задач по этому прототипу пока нет. {d.can_upload ? 'Добавьте их в разделе «Банк задач».' : 'Их добавит учитель через банк задач.'}</p>}
       </div>

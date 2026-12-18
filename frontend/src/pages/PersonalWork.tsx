@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { gradeWork, loadPhoto, myWork, resultsWork, submitWork } from '../api/personalWork'
+import { useEffect, useRef, useState } from 'react'
+import { apiFetch } from '../api/client'
+import { gradeWork, loadPhoto, submitWork } from '../api/personalWork'
 import type { Work } from '../api/personalWork'
 import ProblemText from '../components/ProblemText'
 import './personal-work.css'
@@ -21,12 +22,13 @@ function Photo({ id }: { id: number }) {
 
 const status = (w: Work) => w.status === 'open' ? 'Не сдано' : w.status === 'submitted' ? 'На проверке у учителя' : 'Проверено: ' + w.score + ' из ' + w.max
 function Item({ w, teacher, update }: { w: Work; teacher: boolean; update: (w: Work) => void }) {
+  const [expandedOnce,setExpandedOnce] = useState(false)
   const [ans,setAns] = useState(''), [file,setFile] = useState<File>(), [grade,setGrade] = useState(''), [busy,setBusy] = useState(false), [error,setError] = useState('')
   const run = async (f: () => Promise<Work>) => {
     if (busy) return; setBusy(true);setError(''); try {update(await f())} catch(e){setError(message(e))} finally{setBusy(false)}
   }
-  return <details className="pw-row"><summary>{teacher && (w.student + ' · ')}№{w.n} · {w.topic || 'Задача'} · {status(w)}</summary>
-    <p className="muted">До {dateLabel(w.due)} · {w.src} · {w.ref}</p>
+  return <details className="pw-row" onToggle={e => { if (e.currentTarget.open) setExpandedOnce(true) }}><summary>{teacher && (w.student + ' · ')}№{w.n} · {w.topic || 'Задача'} · {status(w)}</summary>
+    {expandedOnce && <><p className="muted">До {dateLabel(w.due)} · {w.src} · {w.ref}</p>
     <ProblemText q={w.q} img={w.img} typeset />
     {w.answer && <p className="pw-answer"><strong>Ответ ученика:</strong> {w.answer}</p>}{w.has_photo && <Photo id={w.id} />}
     {!teacher && w.status === 'open' && <form className="pw-fields" onSubmit={e => {e.preventDefault(); void run(() => submitWork(w.id, ans, file))}}>
@@ -45,24 +47,66 @@ function Item({ w, teacher, update }: { w: Work; teacher: boolean; update: (w: W
       {Array.from({length: w.max + 1}, (_,i) => <option key={i} value={i}>{i} из {w.max}</option>)}</select></label>
       <button className="btn btn-sm btn-line" disabled={!grade || busy}>Сохранить оценку</button>
     </form>}
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{error}</p>}</>}
   </details>
 }
+const PAGE_SIZE = 24
+type WorkPage = { items: Work[]; total: number; submitted: number; scored: number; pupils?: { id: number; name: string }[] }
+
+function fetchPage(classId: number | undefined, pupil: number, offset: number): Promise<WorkPage> {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(PAGE_SIZE) })
+  if (classId !== undefined && pupil) params.set('student_id', String(pupil))
+  const path = classId === undefined ? '/me/personal-work' : `/teacher/personal-work/${classId}/results`
+  return apiFetch(path + '?' + params)
+}
+
 export function WorkList({ classId }: { classId?: number }) {
-  const [items,setItems] = useState<Work[]>(), [error,setError] = useState(''), [load,setLoad] = useState(0)
+  const [page,setPage] = useState<WorkPage>(), [error,setError] = useState(''), [load,setLoad] = useState(0)
+  const [pupil,setPupil] = useState(0), [moreBusy,setMoreBusy] = useState(false), [moreError,setMoreError] = useState('')
+  const generation = useRef(0), offset = useRef(0), more = useRef(false)
+  const invalidate = () => { generation.current++; more.current = false; setMoreBusy(false); setMoreError('') }
   useEffect(() => {
-    let live = true; setError('')
-    const query = classId === undefined ? myWork() : resultsWork(classId)
-    query.then(r => {if(live) setItems(r.items)}).catch(e => {if(live) setError(message(e))})
-    return () => { live = false }
-  }, [classId,load])
-  if (error) return <p role="alert">Персональные задания: {error} <button className="btn btn-sm" onClick={() => setLoad(n=>n+1)}>Повторить</button></p>
-  if (classId === undefined && !items?.length) return null
+    const current = ++generation.current
+    offset.current = 0; more.current = false
+    setMoreBusy(false); setMoreError(''); setError('')
+    fetchPage(classId,pupil,0).then(r => {
+      if (current === generation.current) { setPage(r); offset.current = r.items.length }
+    }).catch(e => { if (current === generation.current) setError(message(e)) })
+    return () => { generation.current++ }
+  }, [classId,pupil,load])
+  const showMore = async () => {
+    if (more.current) return
+    const current = generation.current
+    more.current = true; setMoreBusy(true); setMoreError('')
+    try {
+      const r = await fetchPage(classId,pupil,offset.current)
+      if (current !== generation.current) return
+      offset.current += r.items.length
+      setPage(prev => ({ ...r, items: [...(prev?.items ?? []), ...r.items.filter(w => !prev?.items.some(p => p.id === w.id))] }))
+    } catch (e) { if (current === generation.current) setMoreError(message(e)) }
+    finally { if (current === generation.current) { more.current = false; setMoreBusy(false) } }
+  }
+  const update = (w: Work) => setPage(current => {
+    if (!current) return current
+    const old = current.items.find(item => item.id === w.id)
+    if (!old) return current
+    return { ...current, items: current.items.map(item => item.id === w.id ? { ...w, student:item.student } : item),
+      submitted: current.submitted + Number(w.status !== 'open') - Number(old.status !== 'open'),
+      scored: current.scored + Number(w.status === 'scored') - Number(old.status === 'scored') }
+  })
+  if (error) return <p role="alert">Задания: {error} <button className="btn btn-sm" onClick={() => setLoad(n=>n+1)}>Повторить</button></p>
+  if (classId === undefined && !page?.total) return null
   return <section className={classId === undefined ? 'card pw-pupil' : ''}>
     {classId === undefined && <h2>Мне назначено</h2>}
-    {!items ? <p>Загружаю…</p> : !items.length ? <p>Персональных работ пока нет.</p> : <>
-      <p className="muted">Задач: {items.length} · Сдано: {items.filter(w=>w.status !== 'open').length} · Проверено: {items.filter(w=>w.status === 'scored').length}</p>
-      {items.map(w => <Item key={w.id} w={w} teacher={classId !== undefined} update={v => setItems(prev => prev?.map(p => p.id === v.id ? { ...v, student:p.student } : p))} />)}</>}
+    {(page?.pupils?.length ?? 0) > 1 && <label className="pw-filter">Ученик <select aria-label="Фильтр по ученику" className="input" value={pupil} onChange={e => {
+      invalidate(); setPage(prev => prev ? { ...prev, items: [], total: -1 } : prev); setPupil(Number(e.target.value))
+    }}><option value={0}>Все ученики</option>{page?.pupils?.map(({id,name}) => <option key={id} value={id}>{name}</option>)}</select></label>}
+    {!page || page.total < 0 ? <p role="status">Загружаю…</p> : !page.total ? <p>Работ пока нет.</p> : <>
+      <p className="muted">Задач: {page.total} · Сдано: {page.submitted} · Проверено: {page.scored}</p>
+      {page.items.map(w => <Item key={w.id} w={w} teacher={classId !== undefined} update={update} />)}
+      {offset.current < page.total && <div className="pw-more"><span className="muted" role="status">Показано {page.items.length} из {page.total}</span>
+        <button className="btn btn-line" disabled={moreBusy} onClick={showMore}>{moreBusy ? 'Загружаю…' : 'Показать ещё задачи'}</button>
+        {moreError && <p role="alert">{moreError}</p>}</div>}</>}
   </section>
 }
 export function MyPersonalWork() { return <WorkList /> }

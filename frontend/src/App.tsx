@@ -35,6 +35,7 @@ export default function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('token'))
   const [me, setMe] = useState<Me | null>(null)
   const [stage, setStage] = useState<Stage>(token ? 'loading' : 'onb')
+  const [preferFull, setPreferFull] = useState(false)
   const [result, setResult] = useState<DiagResult | null>(null)
   const [tour, setTour] = useState(false)
   const [tourPending, setTourPending] = useState(false)
@@ -101,8 +102,9 @@ export default function App() {
   }, [stage, tourPending])
 
   useEffect(() => {
-    const on = () => {
+    const on = (event: Event) => {
       if (tour || tourPending) finishTour()
+      setPreferFull(event instanceof CustomEvent && event.detail === 'full')
       setStage('diag')
     }
     addEventListener('everest:diag', on)
@@ -121,7 +123,7 @@ export default function App() {
   if (stage === 'profile') return <Onboarding me={me} onToken={onToken} onProfile={route} />
   if (stage === 'diag') {
     return (
-      <Diagnostic mode="first" required={false} exam={me.exam_info}
+      <Diagnostic mode="first" required={false} exam={me.exam_info} preferFull={preferFull}
         onFinished={(r) => { setResult(r); setStage('result') }}
         onPause={() => {
           history.replaceState(null, '', viewHash({ v: 'home' }))
@@ -169,7 +171,12 @@ function Main() {
     case 'session': page = view.id ? <Session sessionId={view.id} onBack={() => app.go({ v: 'check', id: 'p2' })} onChecked={app.reload} /> : <Check />; break
     case 'trajectory': page = view.id ? <TrajectoryPage sessionId={view.id} onBack={() => app.go({ v: 'session', id: view.id })} /> : <Check />; break
     case 'check': page = <Check />; break
-    case 'class-work': page = teacher ? <ClassWork classId={Number(view.id?.split('~')[0])||0} initialTab={view.id?.split('~')[1]==='variants'?'variant':'bank'} /> : <Home />; break
+    case 'class-work': {
+      const [id, tab, n, proto] = view.id?.split('~') ?? []
+      page = teacher ? <ClassWork classId={Number(id) || 0} initialTab={tab === 'variants' ? 'variant' : tab === 'topic' ? 'topic' : 'bank'}
+        initialNumber={Number(n) || undefined} initialProto={proto} /> : <Home />
+      break
+    }
     case 'personal-work': page = teacher && /^\d+$/.test(view.id || '') ? <PersonalStudio classId={Number(view.id)} /> : teacher ? <Teacher /> : <Home />; break
     case 'teacher': page = teacher ? <Teacher /> : <Home />; break
     case 'materials': page = teacher ? <Materials /> : <Home />; break

@@ -44,7 +44,7 @@ export default function Home() {
       <div className="home-overview">
         <div className="home-column">
           <Hero d={d} />
-          <Rises d={d} />
+          {d.diagnostic_basis !== 'short' && <Rises d={d} />}
           {(d.redo?.due ?? 0) > 0 && (
             <section className="card redo-cta home-redo" style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
               <div style={{ flex: '1 1 240px' }}><b>Работа над ошибками: {d.redo!.due} {plural(d.redo!.due, 'задача', 'задачи', 'задач')} на сегодня</b>
@@ -53,7 +53,7 @@ export default function Home() {
             </section>
           )}
           <div className="home-offer">
-            {d.diag_done === false || d.diag_open ? <DiagOffer open={d.diag_open} mock={d.mock_open} /> : <RootCard d={d} />}
+            {d.diag_done === false || d.diag_open ? <DiagOffer open={d.diag_open} mock={d.mock_open} /> : d.diagnostic_basis === 'short' ? <ScreenNext /> : <RootCard d={d} />}
             {d.diag_done !== false && !d.diag_open && d.mock_open && <MockResume mock={d.mock_open} />}
           </div>
         </div>
@@ -108,13 +108,15 @@ function Hero({ d }: { d: Dashboard }) {
   const path = useRef<SVGPathElement | null>(null)
   const svg = useRef<SVGSVGElement | null>(null)
   const [pos, setPos] = useState({ x: 0, y: 0 })
-  const [n, setN] = useState(reduceMotion ? d.forecast : 0)
+  const predicted = d.forecast ?? 0
+  const short = d.diagnostic_basis === 'short'
+  const [n, setN] = useState(reduceMotion ? predicted : 0)
   useEffect(() => {
     const t0 = performance.now()
     let raf = 0
     const step = (t: number) => {
       const k = reduceMotion ? 1 : Math.min(1, (t - t0) / 1600), e = 1 - Math.pow(1 - k, 3)
-      setN(Math.round(d.forecast * e))
+      setN(Math.round(predicted * e))
       const p = path.current, s = svg.current
       if (p && s) {
         const L = p.getTotalLength(), pt = p.getPointAtLength(L * Math.min(1, d.xp / 8848) * e), r = s.getBoundingClientRect()
@@ -124,23 +126,30 @@ function Hero({ d }: { d: Dashboard }) {
     }
     raf = requestAnimationFrame(step)
     return () => cancelAnimationFrame(raf)
-  }, [d.forecast, d.xp])
+  }, [predicted, d.xp])
   const ex = d.exam
   return (
-    <section className="hero" aria-label="Прогноз">
+    <section className="hero" aria-label={short ? 'Короткая диагностика' : 'Прогноз'}>
       <div className="snow" aria-hidden="true">{Array.from({ length: 16 }, (_, i) => <i key={i} style={{ left: `${(i * 61) % 100}%`, animationDuration: `${6 + (i % 5) * 1.7}s`, animationDelay: `-${(i * 1.3) % 7}s`, opacity: 0.3 + (i % 4) * 0.15 }} />)}</div>
       <div className="cloud" style={{ top: 30, width: 90, animationDuration: '28s' }} aria-hidden="true" />
       <div style={{ position: 'relative', display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        {d.diag_done === false ? (
+        {short ? (
           <div><p className="muted">{ex.label}</p>
-            <p style={{ fontSize: 18, fontWeight: 800, marginTop: 6, maxWidth: 360 }}>Прогноз появится после диагностики</p>
-            <p className="muted" style={{ fontSize: 13.5, marginTop: 4, maxWidth: 380 }}>Без неё нам не на чем его посчитать. Это около 40 минут, можно с паузами.</p></div>
+            <p style={{ fontSize: 18, fontWeight: 800, marginTop: 6, maxWidth: 400 }}>Проверено {d.diagnostic_sampled} заданий. Вот с чего начать</p>
+            <p className="muted" style={{ fontSize: 13.5, marginTop: 4, maxWidth: 380 }}>В разборе видно, что уже получается. По короткой диагностике мы не считаем балл за весь экзамен.</p></div>
+        ) : d.diag_done === false ? (
+          <div><p className="muted">{ex.label}</p>
+            <p style={{ fontSize: 18, fontWeight: 800, marginTop: 6, maxWidth: 360 }}>Начни с короткой диагностики</p>
+            <p className="muted" style={{ fontSize: 13.5, marginTop: 4, maxWidth: 380 }}>Десять заданий помогут выбрать, с чего начать. Можно сохраниться и продолжить позже.</p></div>
         ) : (
           <div><p className="muted">{ex.label}</p>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginTop: 4 }}><span className="hero-score num">{n}</span><span className="muted">{ex.pct ? '%' : `из ${ex.max}`}</span></div></div>
         )}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-          {d.diag_done === false
+          {short ? <>
+            <button className="btn btn-sm btn-gold" onClick={() => app.go('diag')}>Посмотреть разбор</button>
+            <button className="btn btn-sm" style={{ background: 'rgba(255,255,255,.1)', color: 'var(--on-em)' }} onClick={() => dispatchEvent(new CustomEvent('everest:diag', { detail: 'full' }))}>{d.diag_open ? 'Продолжить диагностику' : 'Пройти полную диагностику'}</button>
+          </> : d.diag_done === false
             ? <button className="btn btn-sm btn-gold" onClick={() => dispatchEvent(new Event('everest:diag'))}>{d.diag_open ? 'Продолжить диагностику' : 'Начать диагностику'}</button>
             : <>
               <button className="btn btn-sm btn-gold" onClick={() => app.openModal('Как считается прогноз', <Forecast d={d} />, true)}>Как считается</button>
@@ -233,7 +242,7 @@ function Rises({ d }: { d: Dashboard }) {
     return (
       <section className="card home-rises" aria-label="Взлёты и падения">
         <div className="card-h"><div><h2>Взлёты и падения</h2><p className="muted" style={{ fontSize: 13 }}>{ex.pct ? 'готовность, %' : 'прогноз по замерам'}</p></div></div>
-        <p className="muted">{h.length ? `Первая точка: ${h[0].value}${ex.pct ? '%' : ' из ' + ex.max} (${h[0].source}, ${fmtD(h[0].date)}). График появится после следующего замера: пробника из расписания или проверки по фото.` : 'Пройди диагностику, и здесь появится первая точка.'}</p>
+        <p className="muted">{h.length ? `Первая точка: ${h[0].value}${ex.pct ? '%' : ' из ' + ex.max} (${h[0].source}, ${fmtD(h[0].date)}). График появится после следующего замера: пробника из расписания или проверки по фото.` : 'Пройди полную диагностику или пробник, и здесь появится первая точка.'}</p>
       </section>
     )
   }
@@ -286,6 +295,15 @@ function rootTaskN(d: Dashboard): number | null {
   return t && typeof t.n === 'number' ? t.n : null
 }
 
+function ScreenNext() {
+  const app = useApp()
+  return <section className="card" aria-label="Следующий шаг">
+    <h2>Что повторить</h2>
+    <p className="muted" style={{ marginTop: 8 }}>Посмотри ошибки в пройденных заданиях. Темы, которые не встретились, пока не оценены.</p>
+    <button className="btn btn-em" style={{ marginTop: 14 }} onClick={() => app.go('diag')}>Открыть разбор заданий</button>
+  </section>
+}
+
 function DiagOffer({ open, mock }: { open?: { done: number; total: number } | null; mock?: { done: number; total: number; exam_mode: boolean } | null }) {
   return (
     <section className="card" aria-label="Диагностика" style={{ borderColor: 'var(--gold)', borderWidth: 1.5 }}>
@@ -296,8 +314,8 @@ function DiagOffer({ open, mock }: { open?: { done: number; total: number } | nu
         <div className="bar" style={{ marginTop: 10 }} aria-hidden="true"><i style={{ width: `${Math.round((open.done / open.total) * 100)}%`, background: 'var(--gold)' }} /></div>
         <button className="btn btn-em" style={{ marginTop: 14 }} onClick={() => dispatchEvent(new Event('everest:diag'))}>Продолжить диагностику</button>
       </> : <>
-        <h2 style={{ fontSize: 19, marginTop: 10 }}>Узнай свой прогноз и слабое место</h2>
-        <p className="muted" style={{ marginTop: 8 }}>Задания из демоверсии: по ответам посчитаем прогноз, найдём, где теряются баллы, и подстроим расписание. Её можно поставить на паузу.</p>
+        <h2 style={{ fontSize: 19, marginTop: 10 }}>Посмотри, с чего начать</h2>
+        <p className="muted" style={{ marginTop: 8 }}>Начни с десяти заданий или выбери полную диагностику. Короткий вариант подскажет, что повторить, но не оценивает весь экзамен.</p>
         <button className="btn btn-em" style={{ marginTop: 14 }} onClick={() => dispatchEvent(new Event('everest:diag'))}>Начать диагностику</button>
       </>}
       {mock && <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--line)' }}>

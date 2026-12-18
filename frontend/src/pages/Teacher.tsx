@@ -1,9 +1,8 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { createAssignment, createClass, deleteAssignment, reviewTask, teacherOverview, teacherStudent } from '../api/client'
+import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { createClass, deleteAssignment, reviewTask, teacherOverview, teacherStudent } from '../api/client'
 import { useApp } from '../app/store'
 import type { StudentDetail, TeacherOverview } from '../types'
 import { Icon, fmtD, taskLabel } from '../design/ui'
-import { localDate } from './workForm'
 import { inviteLink } from '../invite'
 
 export default function Teacher() {
@@ -209,32 +208,5 @@ function Student({ id }: { id: number }) {
         <button className="btn btn-ghost" onClick={() => { app.closeModal(); app.go('paths') }}>Траектории</button>
       </div>
     </div>
-  )
-}
-
-export function TopicWork({ o, classId, onDone }: { o: TeacherOverview; classId:number; onDone: () => void }) {
-  const app = useApp()
-  const sending = useRef(false)
-  const [busy, setBusy] = useState(false), [error,setError] = useState('')
-  const submit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    if(sending.current)return
-    const f = new FormData(e.currentTarget)
-    const task = String(f.get('task') || '')
-    sending.current=true;setBusy(true);setError('')
-    try { await createAssignment({ class_id: classId, topic: String(f.get('topic') || '').trim() || 'Задание', count: +String(f.get('count') || 5), due: String(f.get('due')), task_id: task ? +task : null })
-      app.toast('Работа выдана'); onDone()
-    } catch(e) { setError(e instanceof Error?e.message:'Не удалось выдать работу') }
-    finally { sending.current=false;setBusy(false) }
-  }
-  return (
-    <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div className="field"><label htmlFor="aTopic">Тема</label><input id="aTopic" name="topic" className="input" placeholder="например, Отбор корней на отрезке" required maxLength={200} /></div>
-      <div className="field"><label htmlFor="aTask">Проверка по фото</label><select id="aTask" name="task" className="input"><option value="">без проверки по фото</option>{o.tasks.map((t) => <option key={t.n} value={t.n}>задание {t.n}: {t.topic}</option>)}</select></div>
-      <div className="field"><label htmlFor="aCount">Сколько задач</label><select id="aCount" name="count" className="input" defaultValue="5"><option>3</option><option>5</option><option>10</option></select></div>
-      <div className="field"><label htmlFor="aDue">Срок</label><input id="aDue" name="due" type="date" className="input" min={localDate(0)} defaultValue={localDate(3)} required /></div>
-      {error&&<p role="alert" className="studio-error">{error}</p>}
-      <button className="btn btn-gold" type="submit" disabled={busy}>{busy?'Выдаём…':'Выдать'}</button>
-    </form>
   )
 }

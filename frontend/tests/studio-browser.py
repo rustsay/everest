@@ -18,22 +18,23 @@ threading.Thread(target=server.serve_forever,daemon=True).start()
 url='http://127.0.0.1:'+str(server.server_port)
 me=dict(role='tutor',name='Преподаватель',id=99,email='qa@example.test',settings={'onb':'done'})
 teacher=dict(classes=[dict(id=4,name='Профиль · группа 11А',student_ids=[1,2],code='TEST')],assignments=[],reviews=[],tasks=[],students=[],errors=[])
-bank=[dict(ref='f'+str(n)+'x'+str(i),n=n,topic='Числа и их свойства' if n==19 else 'Планиметрия',q='На доске написано несколько различных натуральных чисел. Найдите сумму квадратов. Условие '+str(i),src='Банк ФИПИ') for n in range(1,20) for i in range(10)]
+bank=[dict(ref='f'+str(n)+'x'+str(i),n=n,proto='num' if n==19 else 'geo',topic='Числа и их свойства' if n==19 else 'Планиметрия',q='На доске написано несколько различных натуральных чисел. Найдите сумму квадратов. Условие '+str(i),src='Банк ФИПИ') for n in range(1,20) for i in range(45 if n==19 else 10)]
 rows=[dict(student_id=i,name=['Анна Петрова','Илья Серов'][i-1],refs=['f1x1'],reason='В проверенной работе недобран балл по заданию №1.',n=1,source='history',diagnostic_date=None,evidence=dict(diagnostics=1,graded_homework=1,weak_numbers=[1,19])) for i in [1,2]]
+maps=[dict(n=n,name='Карта '+str(n),protos=[dict(id='num' if n==19 else 'geo',name='Числа и их свойства' if n==19 else 'Планиметрия',count=45 if n==19 else 10)]) for n in range(1,20)]
 calls=[]
 def stub(route):
     req=route.request; path=req.url.split('/api/')[-1]; calls.append((path,req.method))
     if path=='me': result=me
     elif path=='teacher/overview': result=teacher
-    elif path.endswith('preview'):result=dict(rows=rows,bank=bank,other_exam=0,ai_available=True,class_name=teacher['classes'][0]['name'])
+    elif path.endswith('preview'):result=dict(rows=rows,bank=bank,maps=maps,other_exam=0,ai_available=True,class_name=teacher['classes'][0]['name'])
     elif '/recommend/' in path:
         old=rows[int(path.rsplit('/',1)[1])-1]
         result=dict(row={**old,'refs':['f19x3','f1x2'],'source':'ai','reason':'Рекомендации по проверенным работам.'},notice='Предложение подготовлено.')
     elif path.endswith('/issue'):
         b=req.post_data_json
-        expected=([{'student_id':k,'refs':['f1x0']} for k in (1,2)] if b.get('whole_class')
-                  else [{'student_id':1,'refs':['f19x3','f1x2','f1x0']},{'student_id':2,'refs':['f19x0']}])
-        assert b['rows']==expected,b
+        if b.get('whole_class'):
+            assert b['student_ids']==[1,2] and set(b['shared_refs'])=={'f1x0',*('f19x'+str(i) for i in range(45))},b
+        else: assert b['rows']==[{'student_id':1,'refs':['f19x3','f1x2','f1x0']},{'student_id':2,'refs':['f19x0']}],b
         result=dict(id=9,students=2)
     elif path.endswith('/results'):result=dict(items=[])
     else:result={}
@@ -41,6 +42,7 @@ def stub(route):
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),args=['--no-sandbox','--disable-dev-shm-usage'])
     for width in [1380,390]:
+        calls.clear()
         c=browser.new_context(viewport={'width':width,'height':905},service_workers='block',reduced_motion='reduce')
         page=c.new_page();errs=[]; page.on('pageerror',lambda e:errs.append(str(e)))
         page.route('**/api/**',stub);page.route('https://fonts.**/*',lambda r:r.abort())
@@ -64,10 +66,21 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Добавить задание').click()
         page.get_by_role('button',name='Выбрать',exact=True).first.click()
         assert len(page.locator('.studio-learner .studio-problem-meta code').all_text_contents())==3
-        page.get_by_role('button',name='Одно задание всем',exact=False).click()
-        page.get_by_role('button',name='Выбрать задание',exact=True).click()
-        page.get_by_role('button',name='Выбрать',exact=True).first.click()
+        page.get_by_role('button',name='Общая подборка',exact=True).click()
+        page.get_by_role('button',name='Добавить',exact=True).first.click()
+        page.get_by_role('button',name='Из карты заданий',exact=True).click()
+        page.locator('.shared-map-choice').filter(has_text='№ 19').click()
+        page.locator('.shared-topic-choice').filter(has_text='Числа и их свойства').click()
+        assert page.locator('.shared-library article').count()==8
+        page.get_by_role('button',name='Добавить все по теме').click()
+        page.get_by_role('button',name='Вся тема в подборке').wait_for()
+        assert page.locator('.shared-basket .studio-counter').text_content()=='46 заданий'
+        page.get_by_role('button',name='Убрать f1x0',exact=True).click()
+        page.get_by_role('button',name='Банк заданий',exact=True).click()
+        page.get_by_role('button',name='Добавить',exact=True).first.click()
         page.get_by_role('button',name='Проверить выдачу',exact=True).click()
+        assert page.locator('.shared-basket .studio-counter').text_content()=='46 заданий'
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         assert not any(p.endswith('/issue') for p,m in calls)
         page.get_by_role('button',name='Выдать всей группе',exact=True).click()
         page.get_by_text('Задания получили: 2.',exact=False).wait_for()
@@ -96,11 +109,22 @@ with sync_playwright() as pw:
         calls.clear()
         page.goto(url+'/#teacher',wait_until='domcontentloaded')
         page.get_by_role('button',name='Выдать работу',exact=True).click()
-        page.get_by_role('heading',name='Одно задание для всей группы').wait_for()
+        page.get_by_role('heading',name='Общая подборка',exact=True).wait_for()
         assert page.url.endswith('#class-work/4')
         assert page.get_by_role('button',name='Вариант',exact=True).is_visible()
         assert page.get_by_role('dialog').count()==0
-        assert page.get_by_role('button',name='Выбрать задание',exact=True).is_visible()
+        page.get_by_role('button',name='Добавить',exact=True).first.click()
+        page.get_by_role('button',name='Из карты заданий',exact=True).click()
+        page.locator('.shared-map-choice').filter(has_text='№ 19').click()
+        page.locator('.shared-topic-choice').filter(has_text='Числа и их свойства').click()
+        page.get_by_role('button',name='Добавить все по теме').click()
+        page.get_by_role('button',name='Банк заданий',exact=True).click()
+        assert page.locator('.shared-basket .studio-counter').text_content()=='46 заданий'
+        assert page.locator('#aTopic').count()==0
+        assert not any(p.endswith('/issue') for p,m in calls)
+        page.get_by_role('button',name='Проверить выдачу',exact=True).click()
+        page.get_by_role('button',name='Выдать всей группе',exact=True).click()
+        page.get_by_role('heading',name='Общая подборка выдана').wait_for()
         c.close()
     browser.close();server.shutdown()
 print('PASS: desktop/mobile teacher entry, bulk AI proposals not auto-applied, all 19 task filters, manual card selection, full condition, confirmed-only issue, results, no JS errors/overflow.')

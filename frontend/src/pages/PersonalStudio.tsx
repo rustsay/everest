@@ -6,7 +6,7 @@ import type { Draft, Preview, Problem } from '../api/personalWork'
 import { Icon, plural } from '../design/ui'
 import PersonalBank, { ProblemCard } from './PersonalBank'
 import { WorkList } from './PersonalWork'
-import { changeSlot, initial, MAX_TASKS, recipients, removeSlot, type Selection } from './personalSelection'
+import { changeSlot, initial, recipients, removeSlot, type Selection } from './personalSelection'
 import './personal-studio.css'
 import './personal-collection.css'
 import SharedWork from './SharedWork'
@@ -74,7 +74,6 @@ export default function PersonalStudio({classId}:{classId:number}){
     if(!proposal||!row||!pick)return
     const kept=pick.refs.filter(ref=>!row.refs.includes(ref))
     const refs=[...new Set([...proposal.row.refs,...kept])]
-    if(refs.length>MAX_TASKS){setError(`В подборке будет больше ${MAX_TASKS} заданий. Сначала уберите ненужные.`);return}
     const next=pickFrom({...proposal.row,refs},index)
     setData(d=>d&&({...d,rows:d.rows.map(x=>x.student_id===active?proposal.row:x)}))
     setPicks(v=>({...v,[active]:next}));setChanged(v=>({...v,[active]:kept.length>0}))
@@ -87,10 +86,10 @@ export default function PersonalStudio({classId}:{classId:number}){
       <h1>{app.me.role === 'tutor' ? 'Задания для группы' : 'Задания для класса'}</h1>
       <span className="pill p-em">ЕГЭ · профильная математика</span>
     </header>
-    <nav className="studio-tabs" aria-label="Разделы мастерской"><button disabled={busy} aria-current={tab==='edit'?'page':undefined} onClick={()=>{setTab('edit');setError('')}}><Icon n="map" s={17}/> Подбор заданий</button><button disabled={busy} aria-current={tab==='shared'?'page':undefined} onClick={()=>{setTab('shared');setError('')}}><Icon n="class" s={17}/> Одно задание всем</button><button disabled={busy} aria-current={tab==='results'?'page':undefined} onClick={()=>{setTab('results');setError('')}}><Icon n="chart" s={17}/> Результаты выдачи</button></nav>
+    <nav className="studio-tabs" aria-label="Разделы мастерской"><button disabled={busy} aria-current={tab==='edit'?'page':undefined} onClick={()=>{setTab('edit');setError('')}}><Icon n="map" s={17}/> Подбор заданий</button><button disabled={busy} aria-current={tab==='shared'?'page':undefined} onClick={()=>{setTab('shared');setError('')}}><Icon n="class" s={17}/> Общая подборка</button><button disabled={busy} aria-current={tab==='results'?'page':undefined} onClick={()=>{setTab('results');setError('')}}><Icon n="chart" s={17}/> Результаты выдачи</button></nav>
     {tab==='results'?<section className="studio-block studio-results"><div className="studio-kicker">Журнал группы</div><h2>Выданные работы</h2>{issued!==undefined&&<p className="studio-success" role="status"><Icon n="ok" s={17}/>Задания получили: {issued}. Они уже в кабинетах учеников.</p>}<WorkList classId={classId}/></section>:
       !data?<section className="studio-block" role="status">{error?<>{error} <button className="studio-link" onClick={()=>setLoad(x=>x+1)}>Повторить</button></>:'Готовим подборки группы…'}</section>:
-      !data.rows.length?<div className="studio-empty studio-block"><Icon n="class" s={30}/><h2>Пока нет учеников профильного ЕГЭ</h2><p>Добавьте ученика с профильной математикой в группу.</p><button className="studio-link" onClick={()=>app.go('teacher')}>Вернуться к группе</button></div>:
+      !data.rows.length?<div className="studio-empty studio-block"><Icon n="class" s={30}/><h2>Пока нет учеников профильного ЕГЭ</h2><p>Банк здесь рассчитан на профильный ЕГЭ. Для другого экзамена можно выдать всей группе свой файл.</p><button className="studio-button ghost" onClick={()=>app.go({v:'variants',id:classId+'~file'})}>Загрузить свой вариант</button></div>:
       tab==='shared'?<SharedWork classId={classId} data={data} uuid={uuid} today={()=>localDate(0)} defaultDue={()=>localDate(7)} onBusy={setBusy} onIssued={n=>{setIssued(n);setTab('results');window.scrollTo({top:0,behavior:'instant'})}}/>:
       <><div className="studio-layout">
         <aside className="studio-roster" aria-label="Ученики группы"><div className="studio-sectionhead"><h2>Ученики</h2><span className="studio-counter">{data.rows.length}</span></div>
@@ -132,7 +131,7 @@ export default function PersonalStudio({classId}:{classId:number}){
               <div className="studio-actions">{proposal.row.refs.length>0&&<button className="studio-button small" onClick={applyProposal}>Применить к подборке</button>}<button className="studio-link" onClick={()=>setProposals(v=>{const n={...v};delete n[active];return n})}>Закрыть</button></div></div>}
             <div className="studio-sectionhead"><div><h3>Задания ученику</h3><span className="studio-sub">{changed[active]?'Подборка отредактирована вами':'Можно оставить рекомендации или выбрать свои задачи'}</span></div><b className="studio-counter">{num(pick.refs.length,'задание','задания','заданий')}</b></div>
             <div className="studio-grid">{pick.refs.map((ref,i)=>{const p=index.get(ref);return p&&<ProblemCard key={ref} p={p}><div className="studio-actions">{bankButton(i,p)}<button className="studio-remove" aria-label={'Убрать задачу '+(i+1)} onClick={()=>editPick(removeSlot(pick,i))}><Icon n="close" s={15}/></button></div></ProblemCard>})}</div>
-            {pick.refs.length<MAX_TASKS?<button className="studio-button ghost studio-add-task" onClick={()=>openBank(pick.refs.length)}><Icon n="plus" s={16}/>Добавить задание</button>:<p className="studio-sub">В одной выдаче можно выбрать до {MAX_TASKS} заданий на ученика.</p>}
+            {pick.refs.length<data.bank.length?<button className="studio-button ghost studio-add-task" onClick={()=>openBank(pick.refs.length)}><Icon n="plus" s={16}/>Добавить задание</button>:<p className="studio-sub">Все доступные задания банка уже добавлены.</p>}
             </>}
           </section>)}
           {error&&<p className="studio-error" role="alert">{error}</p>}

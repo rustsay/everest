@@ -487,9 +487,14 @@ async def dashboard(user: User = Depends(get_current_user), db: AsyncSession = D
         deadline = {"kind": "milestone", "title": nm["blocks"][0]["title"] if nm else "Экзамен", "date": nm["date"] if nm else plan["end"],
                     "days_left": (date.fromisoformat(nm["date"]) - today).days if nm else exam_days, "exam_days": exam_days}
     cur, nxt, left = engine.stage(int(st.get("xp", 0)))
+    latest_diag, whole_diag = await crud.dashboard_diagnostics(db, user.id, key)
+    screen_ids = (latest_diag.answers or {}).get("_short_ids") if latest_diag else None
+    short_only = screen_ids is not None and whole_diag is None
+    diagnostic_basis = ("mock" if whole_diag.mode == "mock" else "full") if whole_diag else "short" if short_only else None
     await db.commit()
     return {
-        "exam": exam_info(key), "forecast": engine.forecast_value(model, key), "gain": engine.what_if(st, key),
+        "exam": exam_info(key), "forecast": None if short_only else engine.forecast_value(model, key),
+        "gain": 0 if short_only else engine.what_if(st, key),
         "model": {
             "nodes": [{**n, "m": round(model["E"][n["id"]], 3), "unknown": n["id"] in model["unknown"]} for n in NODES],
             "tasks": model["tasks"], "root": model["root"], "root_tasks": model["root_tasks"], "at_risk": model["at_risk"], "basics": model["basics"],
@@ -507,8 +512,9 @@ async def dashboard(user: User = Depends(get_current_user), db: AsyncSession = D
         "xp": int(st.get("xp", 0)), "stage": {"current": cur, "next": nxt, "left": left},
         "streak": engine.streak(st.get("active_days", []), today), "chest": bool(st.get("chest")), "hunt": bool(st.get("hunt")),
         "vdone": st.get("vdone", {}), "mocks": st.get("mocks", 0), "unread": await crud.unread_count(db, user.id),
-        # without a diagnostic the forecast rests on default values: the client shows an invitation instead of a number
-        "diag_done": await crud.last_finished_diagnostic(db, user.id) is not None,
+        "diag_done": latest_diag is not None,
+        "diagnostic_basis": diagnostic_basis,
+        "diagnostic_sampled": len(screen_ids) if short_only else None,
         "diag_open": await _diag_open(db, user),
         "mock_open": await _diag_progress(db, user, "mock"),
         "route_basis": await service.route_basis(db, user.id, row, path),

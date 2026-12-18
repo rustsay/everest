@@ -28,6 +28,18 @@ async def last_finished_diagnostic(db: AsyncSession, user_id: int) -> Diagnostic
     return res.scalars().first()
 
 
+async def dashboard_diagnostics(db: AsyncSession, user_id: int, exam_key: str) -> tuple[Diagnostic | None, Diagnostic | None]:
+    """Latest run and latest whole-exam evidence on the current exam track."""
+    q = select(Diagnostic).where(
+        Diagnostic.user_id == user_id, Diagnostic.exam_key == exam_key, Diagnostic.finished.is_(True),
+    ).order_by(Diagnostic.id.desc()).limit(1)
+    latest = await db.scalar(q)
+    if latest is None or "_short_ids" not in (latest.answers or {}):
+        return latest, latest
+    full = await db.scalar(q.where(~Diagnostic.answers.has_key("_short_ids")))
+    return latest, full
+
+
 # ---------- notifications ----------
 
 async def list_notifications(db: AsyncSession, user_id: int, limit: int = 20) -> list[Notification]:

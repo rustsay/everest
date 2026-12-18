@@ -173,7 +173,9 @@ export interface Dashboard {
   path_stage?: PathStageInfo | null
   target?: Target | null
   part2?: Part2Info
-  forecast: number
+  diagnostic_basis?: 'short' | 'full' | 'mock' | null
+  diagnostic_sampled?: number | null
+  forecast: number | null
   gain: number
   model: { nodes: GraphNode[]; tasks: ExamTask[]; root: string | null; root_tasks: string[]; at_risk: number; weak: string[]; threat: string[]; basics?: boolean }
   history: { date: string; value: number; source: string }[]

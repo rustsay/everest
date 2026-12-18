@@ -1,7 +1,7 @@
 """Deterministic homework drafts. Never infer a cause from a score alone."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from app.learning import analytics, diag_types
 from app.learning.taskmaps import TASK_MAPS
@@ -11,6 +11,14 @@ def catalog(problems: list[dict]) -> dict[str, dict]:
     return {p["ref"]: p for p in problems if p.get("exam", "prof") == "prof"
             and p.get("task") in range(1, 20) and (p.get("q") or p.get("img"))
             and (p["task"] > 12 or (p.get("a") is not None and str(p["a"]).strip()))}
+
+
+def map_index(bank: dict[str, dict]) -> list[dict]:
+    """The same number/prototype IDs as the task map; counts refer to the unpaginated issue catalogue."""
+    counts = Counter((p["task"], p["proto"]) for p in bank.values())
+    return [{"n": n, "name": m["name"], "protos": [
+        {"id": p["id"], "name": p["name"], "count": counts[n, p["id"]]} for p in m["protos"]
+    ]} for n, m in sorted(TASK_MAPS.items())]
 
 
 def public(p: dict) -> dict:
